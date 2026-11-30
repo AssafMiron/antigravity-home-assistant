@@ -76,6 +76,16 @@ Inside the `agy` CLI, use these shortcuts or prompt patterns for immediate, low-
 
 To reduce token costs by up to 70-80%, keep your active model set to **Gemini Flash** for routine daily commands, only escalating to larger models for intricate blueprints or complex Jinja2 architecture.
 
+## Multiple Sessions
+
+When `use_tmux` is enabled (the default), a **Session Tab Bar** appears at the top of the terminal so you can run multiple independent, persistent Antigravity (`agy`) sessions side by side:
+
+- **Create (`+ New`)**: Starts a new persistent `tmux` session running `agy` (`session-2`, `session-3`, etc.) and switches straight into it.
+- **Switch Independently**: Click or tap any tab to switch sessions. Different browser tabs and devices (desktop, phone, tablet) can view different sessions simultaneously, and each browser remembers and reconnects to its last-used session (defaulting to `antigravity`).
+- **Rename (`✎` or double-click a tab)**: Give sessions descriptive names such as `dashboards`, `automations`, or `diagnostics`.
+- **Close (`×`)**: Terminates a session after confirmation while leaving all other sessions running untouched.
+- **Live Sync**: Active sessions sync automatically across all open devices every few seconds.
+
 ## Scrolling & Mobile Terminal Controls
 
 The terminal retains up to **50,000 lines** of conversation and command history (both with `use_tmux: true` and `use_tmux: false`):

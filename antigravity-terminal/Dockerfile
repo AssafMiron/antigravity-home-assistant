@@ -90,10 +90,13 @@ COPY rootfs/ /
 
 RUN chmod +x \
     /etc/cont-init.d/00-setup-antigravity.sh \
+    /etc/services.d/session-proxy/run \
+    /etc/services.d/session-proxy/finish \
     /etc/services.d/ttyd/run \
     /etc/services.d/ttyd/finish \
     /usr/local/bin/agy-entrypoint \
     /usr/local/bin/agy-login-url \
+    /usr/local/bin/agy-session-proxy \
     /usr/local/bin/ha-api \
     /usr/local/bin/login-url-watcher \
     /usr/local/bin/prepare-ttyd-ui \

@@ -1,0 +1,28 @@
+#!/usr/bin/with-contenv bashio
+# ==============================================================================
+# Home Assistant Add-on: Antigravity Terminal
+# Runs the multi-session manager & reverse proxy on Ingress port 7681
+# ==============================================================================
+
+bashio::log.info "Starting Antigravity Session Proxy on Ingress port 7681..."
+
+# Source environment variables
+if [ -f /etc/profile.d/antigravity-ha.sh ]; then
+    # shellcheck disable=SC1091
+    source /etc/profile.d/antigravity-ha.sh
+fi
+
+WORK_DIR=$(bashio::config 'working_directory')
+if [ -d "/homeassistant" ] && { [ ! -d "${WORK_DIR}" ] || { [ "${WORK_DIR}" = "/config" ] && [ ! -f "/config/configuration.yaml" ]; }; }; then
+    WORK_DIR="/homeassistant"
+elif [ ! -d "${WORK_DIR}" ]; then
+    WORK_DIR="/config"
+fi
+
+export AGY_PROXY_HOST="0.0.0.0"
+export AGY_PROXY_PORT="7681"
+export AGY_TTYD_HOST="127.0.0.1"
+export AGY_TTYD_PORT="7682"
+export AGY_WORK_DIR="${WORK_DIR}"
+
+exec /usr/local/bin/agy-session-proxy

@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.0.6
+
+- **Multiple Persistent Antigravity Sessions**:
+  - Added a local Node.js session manager & HTTP/WebSocket reverse proxy (`agy-session-proxy`) on Ingress port `7681` forwarding to `ttyd --url-arg` on `127.0.0.1:7682`, exposing `/api/sessions` for creating, listing, renaming, and closing independent `tmux` sessions with zero extra add-on configuration options.
+  - Added a responsive **Session Tab Bar** at the top of the web terminal (`+ New`, switch tabs, double-click or `✎` to rename, `×` to close with an in-DOM confirmation modal compatible with Home Assistant Companion App iframes) that syncs live across desktop and mobile devices.
+  - Each browser/device automatically reconnects to its own last-used session (defaulting to `antigravity`) and can switch sessions independently without forcing other tabs or devices to switch.
+  - Enabled `set -g window-size latest` and session name display (`[Antigravity: #S]`) in `tmux`, and updated `agy-login-url` and `login-url-watcher` to scan OAuth login URLs across all active sessions.
+
 ## 1.0.5
 
 - **50,000-Line Terminal Scrollback (`tmux` & Direct Sessions)**:

@@ -9,7 +9,8 @@
 
 NOTIFICATION_ID="agy_login_url"
 POLL_INTERVAL="${AGY_WATCHER_POLL_INTERVAL:-3}"
-TMUX_SESSION="${AGY_TMUX_SESSION:-antigravity}"
+TMUX_BIN="${AGY_TMUX_BIN:-tmux}"
+EXPLICIT_TMUX_SESSION="${AGY_TMUX_SESSION:-}"
 LOGIN_URL_BIN="${AGY_LOGIN_URL_BIN:-/usr/local/bin/agy-login-url}"
 SUPERVISOR_API="${AGY_SUPERVISOR_API:-http://supervisor/core/api}"
 
@@ -21,7 +22,11 @@ has_active_session() {
     if [ -n "${AGY_PANE_CAPTURE_FILE:-}" ] && [ -f "${AGY_PANE_CAPTURE_FILE}" ]; then
         return 0
     fi
-    tmux has-session -t "${TMUX_SESSION}" 2>/dev/null
+    if [ -n "${EXPLICIT_TMUX_SESSION}" ]; then
+        "${TMUX_BIN}" has-session -t "${EXPLICIT_TMUX_SESSION}" 2>/dev/null
+        return $?
+    fi
+    "${TMUX_BIN}" list-sessions >/dev/null 2>&1
 }
 
 notify() {
