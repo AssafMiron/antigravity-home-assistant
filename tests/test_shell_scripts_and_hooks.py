@@ -548,6 +548,7 @@ class TestShellScriptsAndHooks(unittest.TestCase):
         )
         self.assertNotIn("'JetBrains Mono'", ttyd_run)
         self.assertIn("-t scrollback=50000", ttyd_run)
+        self.assertIn("-t disableLeaveAlert=true", ttyd_run)
         self.assertIn("-t disableResizeOverlay=true", ttyd_run)
         self.assertIn("--url-arg", ttyd_run)
         self.assertIn("--port 7682", ttyd_run)

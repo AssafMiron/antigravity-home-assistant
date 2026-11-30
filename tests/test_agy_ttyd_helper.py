@@ -429,6 +429,7 @@ class TestAgyTtydHelper(unittest.TestCase):
             "saveSessionName",
             "buildIngressUrl",
             "buildSessionPageUrl",
+            "isNavigatingSession",
             "navigateToSession",
             "openRenameSessionModal",
             "openCloseSessionModal",

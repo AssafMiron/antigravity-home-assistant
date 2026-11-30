@@ -1350,8 +1350,24 @@
     }
   }
 
+  let isNavigatingSession = false;
+
+  window.addEventListener(
+    'beforeunload',
+    (e) => {
+      if (isNavigatingSession) {
+        e.stopImmediatePropagation();
+      }
+    },
+    true
+  );
+
   function navigateToSession(sessionName) {
     if (!isValidSessionName(sessionName)) return;
+    isNavigatingSession = true;
+    try {
+      window.onbeforeunload = null;
+    } catch (_) {}
     saveSessionName(sessionName);
     window.location.replace(buildSessionPageUrl(sessionName));
   }
