@@ -17,18 +17,41 @@ fi
 DEFAULT_OUT="/homeassistant/agy-login-url.txt"
 [ ! -d "/homeassistant" ] && [ -d "/config" ] && DEFAULT_OUT="/config/agy-login-url.txt"
 OUT="${1:-${DEFAULT_OUT}}"
-TMUX_SESSION="${AGY_TMUX_SESSION:-antigravity}"
+TMUX_BIN="${AGY_TMUX_BIN:-tmux}"
+EXPLICIT_TMUX_SESSION="${AGY_TMUX_SESSION:-}"
+
+capture_single_session() {
+    local sess="$1"
+    if [ "${PRINT_ONLY}" = "true" ]; then
+        "${TMUX_BIN}" capture-pane -p -J -t "${sess}" 2>/dev/null || true
+    else
+        "${TMUX_BIN}" capture-pane -p -J -t "${sess}" -S -500 2>/dev/null || true
+    fi
+}
 
 capture_pane_text() {
     if [ -n "${AGY_PANE_CAPTURE_FILE:-}" ] && [ -f "${AGY_PANE_CAPTURE_FILE}" ]; then
         cat "${AGY_PANE_CAPTURE_FILE}"
         return 0
     fi
-    if [ "${PRINT_ONLY}" = "true" ]; then
-        tmux capture-pane -p -J -t "${TMUX_SESSION}" 2>/dev/null || true
-    else
-        tmux capture-pane -p -J -t "${TMUX_SESSION}" -S -500 2>/dev/null || true
+    if [ -n "${EXPLICIT_TMUX_SESSION}" ]; then
+        capture_single_session "${EXPLICIT_TMUX_SESSION}"
+        return 0
     fi
+
+    local sessions
+    sessions="$("${TMUX_BIN}" list-sessions -F '#{session_name}' 2>/dev/null || true)"
+    if [ -z "${sessions}" ]; then
+        capture_single_session "antigravity"
+        return 0
+    fi
+
+    local sess
+    while IFS= read -r sess; do
+        [ -n "${sess}" ] || continue
+        capture_single_session "${sess}"
+        printf '\n'
+    done <<< "${sessions}"
 }
 
 PANE_TEXT="$(capture_pane_text)"

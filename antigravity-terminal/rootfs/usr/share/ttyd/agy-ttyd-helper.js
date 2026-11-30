@@ -13,6 +13,9 @@
  *    pull-to-refresh prevention, soft-keyboard auto-dismiss on scroll-up,
  *    responsive per-device font sizing/zoom, and a collapsible floating toolbar
  *    for paging, bottom-jump, zoom, and TUI shortcuts (including Ctrl+O).
+ * 4. Adds a multi-session tab bar backed by `/api/sessions` so users can
+ *    create, switch, rename, and close independent persistent tmux Antigravity
+ *    sessions across desktop and mobile devices.
  */
 (function () {
   'use strict';
@@ -31,6 +34,10 @@
   const FONT_SIZE_MOBILE_DEFAULT = 11;
   const MOBILE_BREAKPOINT_PX = 600;
   const FONT_SIZE_STORAGE_KEY = 'agy_term_font_size';
+  const SESSION_STORAGE_KEY = 'agy_active_session';
+  const DEFAULT_SESSION_NAME = 'antigravity';
+  const SESSION_NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$/;
+  const SESSION_POLL_MS = 5000;
   const TOUCH_SLOP_PX = 6;
   const KEYBOARD_DISMISS_DRAG_PX = 36;
 
@@ -288,7 +295,209 @@
     const style = document.createElement('style');
     style.id = 'agy-helper-styles';
     style.textContent = [
-      'html, body, #terminal, .xterm { overscroll-behavior: none; }',
+      'html, body { height: 100%; margin: 0; background: #0f1419; }',
+      'html, body, #terminal, #terminal-container, .xterm { overscroll-behavior: none; }',
+      'body { --agy-session-bar-height: 38px; --agy-session-bar-offset: 0px; }',
+      '@media (pointer: coarse) { body { --agy-session-bar-height: 44px; } }',
+      'body.agy-has-session-bar {',
+      '  --agy-session-bar-offset: var(--agy-session-bar-height);',
+      '  box-sizing: border-box;',
+      '  padding-top: calc(var(--agy-session-bar-height) + env(safe-area-inset-top, 0px));',
+      '  overflow: hidden;',
+      '}',
+      'body.agy-has-session-bar #terminal-container,',
+      'body.agy-has-session-bar #terminal,',
+      'body.agy-has-session-bar .terminal-container {',
+      '  position: relative !important;',
+      '  top: 0 !important;',
+      '  height: 100% !important;',
+      '  width: 100% !important;',
+      '  box-sizing: border-box;',
+      '}',
+      '#agy-session-bar {',
+      '  position: fixed;',
+      '  top: 0;',
+      '  left: 0;',
+      '  right: 0;',
+      '  z-index: 22;',
+      '  box-sizing: border-box;',
+      '  height: calc(var(--agy-session-bar-height) + env(safe-area-inset-top, 0px));',
+      '  padding: env(safe-area-inset-top, 0px) max(8px, env(safe-area-inset-right, 0px)) 0 max(8px, env(safe-area-inset-left, 0px));',
+      '  display: flex;',
+      '  align-items: center;',
+      '  gap: 6px;',
+      '  background: #161b22;',
+      '  border-bottom: 1px solid #30363d;',
+      '  color: #e6edf3;',
+      '  font: 500 12px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;',
+      '  user-select: none;',
+      '  -webkit-user-select: none;',
+      '  touch-action: manipulation;',
+      '}',
+      '#agy-session-tabs {',
+      '  display: flex;',
+      '  align-items: center;',
+      '  gap: 4px;',
+      '  flex: 1 1 auto;',
+      '  min-inline-size: 0;',
+      '  overflow-x: auto;',
+      '  scrollbar-width: none;',
+      '  -webkit-overflow-scrolling: touch;',
+      '}',
+      '#agy-session-tabs::-webkit-scrollbar { display: none; }',
+      '.agy-session-tab {',
+      '  display: inline-flex;',
+      '  align-items: center;',
+      '  flex-shrink: 0;',
+      '  max-inline-size: 190px;',
+      '  background: #0f1419;',
+      '  border: 1px solid #30363d;',
+      '  border-radius: 6px;',
+      '  overflow: hidden;',
+      '}',
+      '.agy-session-tab.is-active {',
+      '  background: #1f2937;',
+      '  border-color: #58a6ff;',
+      '}',
+      '.agy-session-tab-btn {',
+      '  display: inline-flex;',
+      '  align-items: center;',
+      '  gap: 6px;',
+      '  min-block-size: 28px;',
+      '  padding: 0 8px;',
+      '  margin: 0;',
+      '  border: 0;',
+      '  background: transparent;',
+      '  color: #8b949e;',
+      '  font: inherit;',
+      '  cursor: pointer;',
+      '  min-inline-size: 0;',
+      '}',
+      '.agy-session-tab.is-active .agy-session-tab-btn {',
+      '  color: #e6edf3;',
+      '  font-weight: 600;',
+      '}',
+      '.agy-session-dot {',
+      '  inline-size: 7px;',
+      '  block-size: 7px;',
+      '  border-radius: 50%;',
+      '  background: #484f58;',
+      '  flex-shrink: 0;',
+      '}',
+      '.agy-session-tab.is-attached .agy-session-dot { background: #3fb950; }',
+      '.agy-session-tab.is-active .agy-session-dot { background: #58a6ff; }',
+      '.agy-session-label {',
+      '  overflow: hidden;',
+      '  text-overflow: ellipsis;',
+      '  white-space: nowrap;',
+      '  max-inline-size: 130px;',
+      '}',
+      '.agy-session-close {',
+      '  display: inline-flex;',
+      '  align-items: center;',
+      '  justify-content: center;',
+      '  min-inline-size: 24px;',
+      '  min-block-size: 28px;',
+      '  padding: 0 5px;',
+      '  margin: 0;',
+      '  border: 0;',
+      '  border-inline-start: 1px solid transparent;',
+      '  background: transparent;',
+      '  color: #8b949e;',
+      '  font: 600 14px/1 sans-serif;',
+      '  cursor: pointer;',
+      '}',
+      '.agy-session-close:hover { color: #f85149; background: rgba(248, 81, 73, 0.14); }',
+      '#agy-session-actions {',
+      '  display: flex;',
+      '  align-items: center;',
+      '  gap: 4px;',
+      '  flex-shrink: 0;',
+      '}',
+      '#agy-session-actions button {',
+      '  min-inline-size: 28px;',
+      '  min-block-size: 28px;',
+      '  padding: 0 9px;',
+      '  margin: 0;',
+      '  border: 1px solid #30363d;',
+      '  border-radius: 6px;',
+      '  background: #21262d;',
+      '  color: #e6edf3;',
+      '  font: 600 12px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;',
+      '  cursor: pointer;',
+      '  white-space: nowrap;',
+      '}',
+      '#agy-session-actions button:disabled { opacity: 0.55; cursor: default; }',
+      '#agy-session-actions #agy-session-new-btn {',
+      '  background: #1f6feb;',
+      '  border-color: #388bfd;',
+      '  color: #ffffff;',
+      '}',
+      '@media (hover: hover) {',
+      '  .agy-session-tab:not(.is-active):hover { border-color: #6e7681; }',
+      '  .agy-session-tab:not(.is-active):hover .agy-session-tab-btn { color: #e6edf3; }',
+      '  #agy-session-actions button:hover:not(:disabled) { background: #30363d; border-color: #8b949e; }',
+      '  #agy-session-actions #agy-session-new-btn:hover:not(:disabled) { background: #388bfd; }',
+      '}',
+      '@media (pointer: coarse) {',
+      '  .agy-session-tab-btn { min-block-size: 34px; padding: 0 10px; }',
+      '  .agy-session-close { min-inline-size: 32px; min-block-size: 34px; }',
+      '  #agy-session-actions button { min-inline-size: 34px; min-block-size: 34px; }',
+      '}',
+      '#agy-session-bar button:focus-visible, #agy-session-modal button:focus-visible, #agy-session-modal input:focus-visible {',
+      '  outline: 2px solid #58a6ff;',
+      '  outline-offset: 1px;',
+      '}',
+      '#agy-session-modal {',
+      '  position: fixed;',
+      '  inset: 0;',
+      '  z-index: 40;',
+      '  display: flex;',
+      '  align-items: center;',
+      '  justify-content: center;',
+      '  padding: 16px;',
+      '  background: rgba(1, 4, 9, 0.7);',
+      '  backdrop-filter: blur(4px);',
+      '  font: 13px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;',
+      '}',
+      '#agy-session-modal[hidden] { display: none; }',
+      '.agy-modal-card {',
+      '  width: 100%;',
+      '  max-width: 340px;',
+      '  background: #161b22;',
+      '  color: #e6edf3;',
+      '  border: 1px solid #30363d;',
+      '  border-radius: 10px;',
+      '  padding: 16px;',
+      '  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.6);',
+      '}',
+      '.agy-modal-title { margin: 0 0 8px 0; font-size: 14px; font-weight: 600; }',
+      '.agy-modal-desc { margin: 0 0 12px 0; color: #8b949e; font-size: 12px; }',
+      '.agy-modal-input {',
+      '  box-sizing: border-box;',
+      '  width: 100%;',
+      '  padding: 8px 10px;',
+      '  margin-bottom: 6px;',
+      '  background: #0d1117;',
+      '  color: #e6edf3;',
+      '  border: 1px solid #30363d;',
+      '  border-radius: 6px;',
+      '  font: 13px/1.3 monospace;',
+      '}',
+      '.agy-modal-error { min-height: 16px; margin: 0 0 10px 0; color: #f85149; font-size: 12px; }',
+      '.agy-modal-actions { display: flex; justify-content: flex-end; gap: 8px; }',
+      '.agy-modal-btn {',
+      '  min-block-size: 32px;',
+      '  padding: 0 12px;',
+      '  border-radius: 6px;',
+      '  border: 1px solid #30363d;',
+      '  background: #21262d;',
+      '  color: #e6edf3;',
+      '  font: 600 12px/1 sans-serif;',
+      '  cursor: pointer;',
+      '}',
+      '.agy-modal-btn.is-primary { background: #1f6feb; border-color: #388bfd; color: #ffffff; }',
+      '.agy-modal-btn.is-danger { background: #da3633; border-color: #f85149; color: #ffffff; }',
       '.xterm-viewport {',
       '  --agy-sb-thumb: #8b949e;',
       '  --agy-sb-track: #0f1419;',
@@ -305,7 +514,7 @@
       '#agy-terminal-toolbar-wrap {',
       '  --agy-btn-size: 28px;',
       '  position: fixed;',
-      '  top: max(8px, env(safe-area-inset-top, 0px));',
+      '  top: calc(var(--agy-session-bar-offset, 0px) + max(8px, env(safe-area-inset-top, 0px)));',
       '  right: max(8px, env(safe-area-inset-right, 0px));',
       '  z-index: 20;',
       '  display: flex;',
@@ -657,7 +866,11 @@
     term.element.addEventListener(
       'touchstart',
       (e) => {
-        if (e.target && typeof e.target.closest === 'function' && e.target.closest('#agy-terminal-toolbar-wrap')) {
+        if (
+          e.target &&
+          typeof e.target.closest === 'function' &&
+          e.target.closest('#agy-terminal-toolbar-wrap, #agy-session-bar, #agy-session-modal')
+        ) {
           return;
         }
         cancelMomentum();
@@ -831,7 +1044,11 @@
     term.element.addEventListener(
       'pointerdown',
       (e) => {
-        if (e.target && typeof e.target.closest === 'function' && e.target.closest('#agy-terminal-toolbar-wrap')) {
+        if (
+          e.target &&
+          typeof e.target.closest === 'function' &&
+          e.target.closest('#agy-terminal-toolbar-wrap, #agy-session-bar, #agy-session-modal')
+        ) {
           return;
         }
         if (e.isPrimary === false) return;
@@ -1040,6 +1257,645 @@
   }
 
   // ---------------------------------------------------------------------------
+  // 7b. Multi-Session Tab Bar & In-DOM Rename/Close Modals (/api/sessions)
+  // ---------------------------------------------------------------------------
+  const sessionState = {
+    tmuxEnabled: false,
+    sessions: [],
+    activeSession: null,
+    defaultSession: DEFAULT_SESSION_NAME,
+    initialized: false,
+    busy: false,
+    seenActiveInServer: false,
+    notifiedEndedFor: '',
+    lastRenderedKey: '',
+    pollTimer: 0,
+  };
+
+  function isValidSessionName(name) {
+    return typeof name === 'string' && SESSION_NAME_RE.test(name);
+  }
+
+  function normalizeSessionNameInput(raw) {
+    if (typeof raw !== 'string') return '';
+    return raw.trim().replace(/\s+/g, '-');
+  }
+
+  function getUrlSessionName() {
+    try {
+      const params = new URLSearchParams(window.location.search || '');
+      const val = params.get('arg');
+      if (val && isValidSessionName(val)) {
+        return val;
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  function readSavedSessionName() {
+    try {
+      const raw = window.localStorage && window.localStorage.getItem(SESSION_STORAGE_KEY);
+      if (raw && isValidSessionName(raw)) {
+        return raw;
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  function saveSessionName(name) {
+    if (!isValidSessionName(name)) return;
+    try {
+      if (window.localStorage) {
+        window.localStorage.setItem(SESSION_STORAGE_KEY, name);
+      }
+    } catch (_) {}
+  }
+
+  function buildIngressUrl(relativePath) {
+    const base = new URL(window.location.href);
+    base.search = '';
+    base.hash = '';
+    if (!base.pathname.endsWith('/')) {
+      base.pathname += '/';
+    }
+    return new URL(relativePath, base).toString();
+  }
+
+  function buildSessionPageUrl(sessionName) {
+    const url = new URL(window.location.href);
+    url.searchParams.set('arg', sessionName);
+    return url.toString();
+  }
+
+  function triggerTerminalResize() {
+    const dispatch = () => {
+      try {
+        window.dispatchEvent(new Event('resize'));
+      } catch (_) {}
+    };
+    dispatch();
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(dispatch);
+    }
+    setTimeout(dispatch, 120);
+  }
+
+  function restoreDesktopTerminalFocus() {
+    const isCoarse =
+      typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches;
+    if (isCoarse) return;
+    const term = toolbarTerm || window.term;
+    if (term && typeof term.focus === 'function') {
+      term.focus();
+    }
+  }
+
+  let isNavigatingSession = false;
+
+  window.addEventListener(
+    'beforeunload',
+    (e) => {
+      if (isNavigatingSession) {
+        e.stopImmediatePropagation();
+      }
+    },
+    true
+  );
+
+  function navigateToSession(sessionName) {
+    if (!isValidSessionName(sessionName)) return;
+    isNavigatingSession = true;
+    try {
+      window.onbeforeunload = null;
+    } catch (_) {}
+    saveSessionName(sessionName);
+    window.location.replace(buildSessionPageUrl(sessionName));
+  }
+
+  async function apiFetchJson(relativePath, options) {
+    const opts = Object.assign(
+      {
+        method: 'GET',
+        credentials: 'same-origin',
+        cache: 'no-store',
+        headers: {},
+      },
+      options || {}
+    );
+    if (opts.body && typeof opts.body !== 'string') {
+      opts.headers = Object.assign({ 'Content-Type': 'application/json' }, opts.headers);
+      opts.body = JSON.stringify(opts.body);
+    }
+    const resp = await fetch(buildIngressUrl(relativePath), opts);
+    let data = null;
+    try {
+      data = await resp.json();
+    } catch (_) {
+      data = null;
+    }
+    if (!resp.ok) {
+      const msg = (data && data.error) || 'Request failed (' + resp.status + ')';
+      throw new Error(msg);
+    }
+    return data;
+  }
+
+  function closeSessionModal() {
+    const modal = document.getElementById('agy-session-modal');
+    if (modal) {
+      modal.hidden = true;
+      modal.textContent = '';
+    }
+    restoreDesktopTerminalFocus();
+  }
+
+  function ensureSessionModal() {
+    let modal = document.getElementById('agy-session-modal');
+    if (!modal && document.body) {
+      modal = document.createElement('div');
+      modal.id = 'agy-session-modal';
+      modal.setAttribute('role', 'dialog');
+      modal.setAttribute('aria-modal', 'true');
+      modal.hidden = true;
+      modal.addEventListener('click', (e) => {
+        if (e.target === modal) {
+          closeSessionModal();
+        }
+      });
+      document.body.appendChild(modal);
+    }
+    return modal;
+  }
+
+  function openRenameSessionModal(sessionName) {
+    if (!isValidSessionName(sessionName)) return;
+    const modal = ensureSessionModal();
+    if (!modal) return;
+    modal.textContent = '';
+
+    const card = document.createElement('div');
+    card.className = 'agy-modal-card';
+
+    const title = document.createElement('h3');
+    title.className = 'agy-modal-title';
+    title.textContent = 'Rename session';
+
+    const desc = document.createElement('p');
+    desc.className = 'agy-modal-desc';
+    desc.textContent = 'Use letters, numbers, hyphens, or underscores (1-48 chars).';
+
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.className = 'agy-modal-input';
+    input.value = sessionName;
+    input.maxLength = 48;
+    input.setAttribute('aria-label', 'New session name');
+
+    const errEl = document.createElement('p');
+    errEl.className = 'agy-modal-error';
+
+    const actions = document.createElement('div');
+    actions.className = 'agy-modal-actions';
+
+    const cancelBtn = document.createElement('button');
+    cancelBtn.type = 'button';
+    cancelBtn.className = 'agy-modal-btn';
+    cancelBtn.textContent = 'Cancel';
+    cancelBtn.addEventListener('click', closeSessionModal);
+
+    const submitBtn = document.createElement('button');
+    submitBtn.type = 'button';
+    submitBtn.className = 'agy-modal-btn is-primary';
+    submitBtn.textContent = 'Rename';
+
+    const submitRename = async () => {
+      const normalized = normalizeSessionNameInput(input.value);
+      if (!isValidSessionName(normalized)) {
+        errEl.textContent = 'Start with a letter/number; use only a-z, 0-9, -, _.';
+        input.focus();
+        return;
+      }
+      if (normalized === sessionName) {
+        closeSessionModal();
+        return;
+      }
+      submitBtn.disabled = true;
+      errEl.textContent = '';
+      try {
+        const res = await apiFetchJson('api/sessions/' + encodeURIComponent(sessionName), {
+          method: 'PATCH',
+          body: { newName: normalized },
+        });
+        const finalName = (res && res.name) || normalized;
+        if (sessionState.activeSession === sessionName) {
+          sessionState.activeSession = finalName;
+          saveSessionName(finalName);
+          try {
+            window.history.replaceState(null, '', buildSessionPageUrl(finalName));
+          } catch (_) {}
+        }
+        if (res && Array.isArray(res.sessions)) {
+          sessionState.sessions = res.sessions;
+        }
+        renderSessionBar();
+        closeSessionModal();
+        showToast('Renamed to "' + finalName + '"');
+      } catch (err) {
+        submitBtn.disabled = false;
+        errEl.textContent = err && err.message ? err.message : 'Rename failed';
+        input.focus();
+      }
+    };
+
+    submitBtn.addEventListener('click', submitRename);
+    input.addEventListener('keydown', (e) => {
+      e.stopPropagation();
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        submitRename();
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        closeSessionModal();
+      }
+    });
+
+    actions.appendChild(cancelBtn);
+    actions.appendChild(submitBtn);
+    card.appendChild(title);
+    card.appendChild(desc);
+    card.appendChild(input);
+    card.appendChild(errEl);
+    card.appendChild(actions);
+    modal.appendChild(card);
+    modal.hidden = false;
+
+    setTimeout(() => {
+      input.focus();
+      input.select();
+    }, 0);
+  }
+
+  function openCloseSessionModal(sessionName) {
+    if (!isValidSessionName(sessionName)) return;
+    const modal = ensureSessionModal();
+    if (!modal) return;
+    modal.textContent = '';
+
+    const card = document.createElement('div');
+    card.className = 'agy-modal-card';
+
+    const title = document.createElement('h3');
+    title.className = 'agy-modal-title';
+    title.textContent = 'Close session "' + sessionName + '"?';
+
+    const desc = document.createElement('p');
+    desc.className = 'agy-modal-desc';
+    desc.textContent =
+      'Any running Antigravity task in this session will be stopped. Other sessions stay untouched.';
+
+    const errEl = document.createElement('p');
+    errEl.className = 'agy-modal-error';
+
+    const actions = document.createElement('div');
+    actions.className = 'agy-modal-actions';
+
+    const cancelBtn = document.createElement('button');
+    cancelBtn.type = 'button';
+    cancelBtn.className = 'agy-modal-btn';
+    cancelBtn.textContent = 'Cancel';
+    cancelBtn.addEventListener('click', closeSessionModal);
+
+    const confirmBtn = document.createElement('button');
+    confirmBtn.type = 'button';
+    confirmBtn.className = 'agy-modal-btn is-danger';
+    confirmBtn.textContent = 'Close session';
+
+    const submitClose = async () => {
+      confirmBtn.disabled = true;
+      errEl.textContent = '';
+      try {
+        const res = await apiFetchJson('api/sessions/' + encodeURIComponent(sessionName), {
+          method: 'DELETE',
+        });
+        const remaining = (res && Array.isArray(res.remaining) && res.remaining) || [];
+        if (res && Array.isArray(res.sessions)) {
+          sessionState.sessions = res.sessions;
+        }
+        if (sessionState.activeSession === sessionName) {
+          if (remaining.length > 0) {
+            navigateToSession(remaining[0]);
+            return;
+          }
+          // Last session closed: start a fresh default Antigravity session
+          const nextName = DEFAULT_SESSION_NAME;
+          navigateToSession(nextName);
+          return;
+        }
+        renderSessionBar();
+        closeSessionModal();
+        showToast('Closed "' + sessionName + '"');
+      } catch (err) {
+        confirmBtn.disabled = false;
+        errEl.textContent = err && err.message ? err.message : 'Failed to close session';
+      }
+    };
+
+    confirmBtn.addEventListener('click', submitClose);
+    card.addEventListener('keydown', (e) => {
+      e.stopPropagation();
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        closeSessionModal();
+      }
+    });
+
+    actions.appendChild(cancelBtn);
+    actions.appendChild(confirmBtn);
+    card.appendChild(title);
+    card.appendChild(desc);
+    card.appendChild(errEl);
+    card.appendChild(actions);
+    modal.appendChild(card);
+    modal.hidden = false;
+
+    setTimeout(() => {
+      confirmBtn.focus();
+    }, 0);
+  }
+
+  async function createAndSwitchSession() {
+    if (sessionState.busy) return;
+    sessionState.busy = true;
+    const newBtn = document.getElementById('agy-session-new-btn');
+    if (newBtn) {
+      newBtn.disabled = true;
+      newBtn.textContent = '…';
+    }
+    try {
+      const term = toolbarTerm || window.term;
+      const payload = {};
+      if (term && typeof term.cols === 'number' && typeof term.rows === 'number') {
+        payload.cols = term.cols;
+        payload.rows = term.rows;
+      }
+      const res = await apiFetchJson('api/sessions', {
+        method: 'POST',
+        body: payload,
+      });
+      if (res && isValidSessionName(res.name)) {
+        navigateToSession(res.name);
+        return;
+      }
+    } catch (err) {
+      showToast(err && err.message ? err.message : 'Could not create session');
+    } finally {
+      sessionState.busy = false;
+      if (newBtn) {
+        newBtn.disabled = false;
+        newBtn.textContent = '+ New';
+      }
+    }
+  }
+
+  function ensureSessionBarElement() {
+    if (!document.body) return null;
+    injectHelperStyles();
+
+    let bar = document.getElementById('agy-session-bar');
+    if (bar) return bar;
+
+    bar = document.createElement('div');
+    bar.id = 'agy-session-bar';
+    bar.setAttribute('role', 'region');
+    bar.setAttribute('aria-label', 'Antigravity sessions');
+
+    const tabs = document.createElement('div');
+    tabs.id = 'agy-session-tabs';
+    tabs.setAttribute('role', 'tablist');
+    tabs.setAttribute('aria-label', 'Terminal sessions');
+
+    const actions = document.createElement('div');
+    actions.id = 'agy-session-actions';
+
+    const renameBtn = document.createElement('button');
+    renameBtn.type = 'button';
+    renameBtn.id = 'agy-session-rename-btn';
+    renameBtn.textContent = '✎';
+    renameBtn.setAttribute('aria-label', 'Rename current session');
+    renameBtn.title = 'Rename current session';
+    renameBtn.addEventListener('click', () => {
+      if (sessionState.activeSession) {
+        openRenameSessionModal(sessionState.activeSession);
+      }
+    });
+
+    const newBtn = document.createElement('button');
+    newBtn.type = 'button';
+    newBtn.id = 'agy-session-new-btn';
+    newBtn.textContent = '+ New';
+    newBtn.setAttribute('aria-label', 'New Antigravity session');
+    newBtn.title = 'Start a new persistent Antigravity session';
+    newBtn.addEventListener('click', createAndSwitchSession);
+
+    actions.appendChild(renameBtn);
+    actions.appendChild(newBtn);
+
+    bar.appendChild(tabs);
+    bar.appendChild(actions);
+
+    bar.addEventListener('mousedown', (e) => {
+      if (e.target && typeof e.target.closest === 'function' && e.target.closest('button')) {
+        e.preventDefault();
+      }
+    });
+
+    document.body.appendChild(bar);
+    if (!document.body.classList.contains('agy-has-session-bar')) {
+      document.body.classList.add('agy-has-session-bar');
+      triggerTerminalResize();
+    }
+    return bar;
+  }
+
+  function renderSessionBar() {
+    if (!sessionState.tmuxEnabled || !document.body) return;
+    const bar = ensureSessionBarElement();
+    if (!bar) return;
+    const tabsEl = document.getElementById('agy-session-tabs');
+    if (!tabsEl) return;
+
+    const list = sessionState.sessions.slice();
+    const active = sessionState.activeSession || sessionState.defaultSession || DEFAULT_SESSION_NAME;
+    if (isValidSessionName(active) && !list.some((s) => s.name === active)) {
+      list.unshift({ name: active, attached: 1, windows: 1, created: 0 });
+    }
+
+    const renderKey =
+      active + '|' + list.map((s) => s.name + ':' + (s.attached > 0 ? '1' : '0')).join(',');
+    if (renderKey === sessionState.lastRenderedKey && tabsEl.childElementCount > 0) {
+      return;
+    }
+    sessionState.lastRenderedKey = renderKey;
+
+    tabsEl.textContent = '';
+    let activeTabNode = null;
+
+    for (const sess of list) {
+      const isActive = sess.name === active;
+      const tabWrap = document.createElement('div');
+      tabWrap.className = 'agy-session-tab';
+      if (isActive) tabWrap.classList.add('is-active');
+      if (sess.attached > 0) tabWrap.classList.add('is-attached');
+      tabWrap.setAttribute('data-session', sess.name);
+
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'agy-session-tab-btn';
+      btn.setAttribute('role', 'tab');
+      btn.setAttribute('aria-selected', String(isActive));
+      btn.title = isActive
+        ? 'Active session: ' + sess.name + ' (double-click to rename)'
+        : 'Switch to session ' + sess.name;
+
+      const dot = document.createElement('span');
+      dot.className = 'agy-session-dot';
+      dot.setAttribute('aria-hidden', 'true');
+
+      const label = document.createElement('span');
+      label.className = 'agy-session-label';
+      label.textContent = sess.name;
+
+      btn.appendChild(dot);
+      btn.appendChild(label);
+
+      btn.addEventListener('click', () => {
+        if (sess.name === sessionState.activeSession) {
+          restoreDesktopTerminalFocus();
+          return;
+        }
+        navigateToSession(sess.name);
+      });
+
+      btn.addEventListener('dblclick', (e) => {
+        e.preventDefault();
+        openRenameSessionModal(sess.name);
+      });
+
+      const closeBtn = document.createElement('button');
+      closeBtn.type = 'button';
+      closeBtn.className = 'agy-session-close';
+      closeBtn.textContent = '×';
+      closeBtn.setAttribute('aria-label', 'Close session ' + sess.name);
+      closeBtn.title = 'Close session ' + sess.name;
+      closeBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        openCloseSessionModal(sess.name);
+      });
+
+      tabWrap.appendChild(btn);
+      tabWrap.appendChild(closeBtn);
+      tabsEl.appendChild(tabWrap);
+
+      if (isActive) {
+        activeTabNode = tabWrap;
+      }
+    }
+
+    if (activeTabNode && typeof activeTabNode.scrollIntoView === 'function') {
+      try {
+        activeTabNode.scrollIntoView({ inline: 'nearest', block: 'nearest' });
+      } catch (_) {}
+    }
+  }
+
+  async function refreshSessions(isInitial) {
+    if (typeof fetch !== 'function') return;
+    try {
+      const data = await apiFetchJson('api/sessions');
+      if (!data || typeof data !== 'object') return;
+
+      sessionState.tmuxEnabled = Boolean(data.tmuxEnabled);
+      sessionState.defaultSession = isValidSessionName(data.defaultSession)
+        ? data.defaultSession
+        : DEFAULT_SESSION_NAME;
+      sessionState.sessions = Array.isArray(data.sessions) ? data.sessions : [];
+
+      if (!sessionState.tmuxEnabled) {
+        const existingBar = document.getElementById('agy-session-bar');
+        if (existingBar) existingBar.remove();
+        if (document.body) {
+          document.body.classList.remove('agy-has-session-bar');
+        }
+        if (sessionState.pollTimer) {
+          clearInterval(sessionState.pollTimer);
+          sessionState.pollTimer = 0;
+        }
+        return;
+      }
+
+      if (isInitial || !sessionState.initialized) {
+        sessionState.initialized = true;
+        const urlSession = getUrlSessionName();
+        const savedSession = readSavedSessionName();
+
+        if (!urlSession) {
+          if (
+            savedSession &&
+            savedSession !== sessionState.defaultSession &&
+            sessionState.sessions.some((s) => s.name === savedSession)
+          ) {
+            navigateToSession(savedSession);
+            return;
+          }
+          sessionState.activeSession = sessionState.defaultSession;
+          saveSessionName(sessionState.activeSession);
+          try {
+            window.history.replaceState(null, '', buildSessionPageUrl(sessionState.activeSession));
+          } catch (_) {}
+        } else {
+          sessionState.activeSession = urlSession;
+          saveSessionName(urlSession);
+        }
+      }
+
+      const activePresent = sessionState.sessions.some((s) => s.name === sessionState.activeSession);
+      if (activePresent) {
+        sessionState.seenActiveInServer = true;
+        sessionState.notifiedEndedFor = '';
+      } else if (
+        sessionState.seenActiveInServer &&
+        sessionState.activeSession &&
+        sessionState.notifiedEndedFor !== sessionState.activeSession
+      ) {
+        sessionState.notifiedEndedFor = sessionState.activeSession;
+        showToast('Session "' + sessionState.activeSession + '" ended');
+      }
+
+      renderSessionBar();
+    } catch (_) {
+      // Session API unavailable (e.g. direct ttyd without proxy); keep terminal usable
+    }
+  }
+
+  function startSessionManager() {
+    refreshSessions(true);
+    if (!sessionState.pollTimer) {
+      sessionState.pollTimer = setInterval(() => {
+        if (document.visibilityState === 'hidden') return;
+        refreshSessions(false);
+      }, SESSION_POLL_MS);
+    }
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') {
+        refreshSessions(false);
+      }
+    });
+    window.addEventListener('focus', () => {
+      refreshSessions(false);
+    });
+  }
+
+  // ---------------------------------------------------------------------------
   // 8. Attach to `window.term` (xterm.js instance exposed by ttyd)
   // ---------------------------------------------------------------------------
   let attachedTerm = null;
@@ -1069,6 +1925,13 @@
     window.addEventListener(
       'keydown',
       (e) => {
+        if (
+          document.activeElement &&
+          typeof document.activeElement.closest === 'function' &&
+          document.activeElement.closest('#agy-session-modal')
+        ) {
+          return;
+        }
         const hasSel = typeof term.hasSelection === 'function' && term.hasSelection();
         if (!hasSel) return;
 
@@ -1237,6 +2100,7 @@
     } catch (_) {}
   }
 
+  startSessionManager();
   pollForTerm();
   syncSidebarIcon();
   setInterval(pollForTerm, 1000);

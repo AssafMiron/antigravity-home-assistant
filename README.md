@@ -24,7 +24,7 @@ Inspired by [`heytcass/home-assistant-addons`](https://github.com/heytcass/home-
 
 ## ✨ Features
 
-- **🖥️ Embedded Web Terminal via Ingress**: Open Antigravity directly from your Home Assistant sidebar (`ttyd` + `tmux` persistent sessions with 50,000-line scrollback, mobile touch scrolling, zoom, and floating controls).
+- **🖥️ Embedded Web Terminal via Ingress**: Open Antigravity directly from your Home Assistant sidebar (`ttyd` + `tmux` with multiple independent persistent sessions, a web session tab bar, 50,000-line scrollback, mobile touch scrolling, zoom, and floating controls).
 - **🎨 Custom Antigravity Sidebar Icon**: Automatically injects the distinctive Antigravity arch logo into your Home Assistant sidebar and Ingress interface.
 - **⚡ Zero-Token Prompt Router & Fast Entity Cache**:
   - Automatically caches live entities in `/tmp/ha_entity_cache.tsv` to prevent costly full-API state fetches.
@@ -79,8 +79,8 @@ Click the button below to add this repository directly to your Home Assistant in
    - You can also provide an optional `GEMINI_API_KEY` in the add-on **Configuration** tab if you prefer headless API key authentication.
 2. **Execution Modes**:
    - Press <kbd>Shift</kbd> + <kbd>Tab</kbd> in the terminal to switch between autonomous execution modes (`auto`, `confirm`, etc.).
-3. **Session Persistence**:
-   - The terminal runs inside `tmux`. You can safely close your browser tab or navigate away — your session and command history will remain intact when you return.
+3. **Multiple Persistent Sessions**:
+   - The terminal runs inside `tmux` with a top **Session Tab Bar** (`+ New`, switch tabs, `✎` / double-click to rename, `×` to close). Each browser or device reconnects to its own last-used session and can switch between sessions independently, while sessions stay alive even if you close your browser tab or navigate away.
 4. **Direct Shell Commands**:
    - Prefix any command with `!` (e.g. `!ha-api quick-call light.toggle light.office`) to run directly in bash without LLM token roundtrips.
 5. **Scrolling & Mobile Controls**:
@@ -136,12 +136,17 @@ antigravity-home-assistant/
     └── rootfs/
         ├── etc/cont-init.d/
         │   └── 00-setup-antigravity.sh     # Persistent storage & harness installer
-        ├── etc/services.d/ttyd/
-        │   ├── run                         # ttyd Ingress service runner
-        │   └── finish
+        ├── etc/services.d/
+        │   ├── session-proxy/
+        │   │   ├── run                     # Multi-session API & reverse proxy on Ingress port 7681
+        │   │   └── finish
+        │   └── ttyd/
+        │       ├── run                     # ttyd internal web terminal server (localhost:7682)
+        │       └── finish
         ├── usr/local/bin/
         │   ├── agy-entrypoint              # Terminal welcome banner, tmux & agy launcher
-        │   ├── agy-login-url               # Extracts & unwraps OAuth login URL from tmux
+        │   ├── agy-login-url               # Extracts & unwraps OAuth login URL across tmux sessions
+        │   ├── agy-session-proxy           # Local HTTP/WebSocket proxy & /api/sessions manager
         │   ├── ha-api                      # Live Home Assistant REST API CLI helper
         │   ├── login-url-watcher           # Delivers OAuth login URL as HA notification
         │   ├── prepare-ttyd-ui             # Injects multi-line URL & OSC 52 helper into ttyd UI

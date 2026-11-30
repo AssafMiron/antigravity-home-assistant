@@ -1,0 +1,490 @@
+#!/usr/bin/env node
+'use strict';
+
+/**
+ * Antigravity Terminal for Home Assistant — Local Session Manager & Proxy
+ *
+ * Listens on the Home Assistant Ingress port (default 0.0.0.0:7681), exposes a
+ * lightweight JSON API under /api/sessions for managing persistent tmux
+ * Antigravity sessions, and reverse-proxies all remaining HTTP and WebSocket
+ * traffic directly to ttyd (default 127.0.0.1:7682).
+ *
+ * Zero third-party dependencies (Node.js standard library only).
+ */
+
+const http = require('http');
+const net = require('net');
+const { execFile } = require('child_process');
+
+const LISTEN_HOST = process.env.AGY_PROXY_HOST || '0.0.0.0';
+const LISTEN_PORT = parseInt(process.env.AGY_PROXY_PORT || '7681', 10);
+const TTYD_HOST = process.env.AGY_TTYD_HOST || '127.0.0.1';
+const TTYD_PORT = parseInt(process.env.AGY_TTYD_PORT || '7682', 10);
+const USE_TMUX = (process.env.AGY_USE_TMUX || 'true').toLowerCase() === 'true';
+const WORK_DIR = process.env.AGY_WORK_DIR || '/homeassistant';
+const ENTRYPOINT_BIN = process.env.AGY_ENTRYPOINT_BIN || '/usr/local/bin/agy-entrypoint';
+const TMUX_BIN = process.env.AGY_TMUX_BIN || 'tmux';
+
+const DEFAULT_SESSION_NAME = 'antigravity';
+const SESSION_NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$/;
+const MAX_BODY_BYTES = 8192;
+const TMUX_TIMEOUT_MS = 5000;
+
+function isValidSessionName(name) {
+  return typeof name === 'string' && SESSION_NAME_RE.test(name);
+}
+
+function clampInt(val, min, max) {
+  const num = parseInt(val, 10);
+  if (!Number.isFinite(num)) return null;
+  return Math.min(max, Math.max(min, num));
+}
+
+function runTmux(args) {
+  return new Promise((resolve, reject) => {
+    execFile(
+      TMUX_BIN,
+      args,
+      { timeout: TMUX_TIMEOUT_MS, maxBuffer: 256 * 1024 },
+      (err, stdout, stderr) => {
+        if (err) {
+          err.stdout = stdout || '';
+          err.stderr = stderr || '';
+          reject(err);
+          return;
+        }
+        resolve({ stdout: stdout || '', stderr: stderr || '' });
+      }
+    );
+  });
+}
+
+function isNoServerError(err) {
+  const msg = `${err && err.stderr ? err.stderr : ''} ${err && err.message ? err.message : ''}`.toLowerCase();
+  return (
+    msg.includes('no server running') ||
+    msg.includes('no such file or directory') ||
+    msg.includes('no sessions') ||
+    msg.includes('error connecting to')
+  );
+}
+
+async function listSessions() {
+  if (!USE_TMUX) {
+    return [];
+  }
+  const format = '#{session_name}\t#{session_created}\t#{session_attached}\t#{session_windows}\t#{session_activity}';
+  let stdout = '';
+  try {
+    const res = await runTmux(['list-sessions', '-F', format]);
+    stdout = res.stdout;
+  } catch (err) {
+    if (isNoServerError(err)) {
+      return [];
+    }
+    throw err;
+  }
+
+  const sessions = [];
+  for (const rawLine of stdout.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const parts = line.split('\t');
+    const name = parts[0];
+    if (!name || !isValidSessionName(name)) continue;
+    sessions.push({
+      name,
+      created: parseInt(parts[1], 10) || 0,
+      attached: parseInt(parts[2], 10) || 0,
+      windows: parseInt(parts[3], 10) || 1,
+      activity: parseInt(parts[4], 10) || 0,
+    });
+  }
+
+  // Stable tab order: default session first, then oldest-created first, then alphabetical
+  sessions.sort((a, b) => {
+    if (a.name === DEFAULT_SESSION_NAME && b.name !== DEFAULT_SESSION_NAME) return -1;
+    if (b.name === DEFAULT_SESSION_NAME && a.name !== DEFAULT_SESSION_NAME) return 1;
+    if (a.created !== b.created) return a.created - b.created;
+    return a.name.localeCompare(b.name);
+  });
+
+  return sessions;
+}
+
+function pickDefaultSession(sessions) {
+  if (sessions.some((s) => s.name === DEFAULT_SESSION_NAME)) {
+    return DEFAULT_SESSION_NAME;
+  }
+  if (sessions.length > 0) {
+    return sessions[0].name;
+  }
+  return DEFAULT_SESSION_NAME;
+}
+
+function generateNextSessionName(existingSessions) {
+  const taken = new Set(existingSessions.map((s) => s.name));
+  if (!taken.has(DEFAULT_SESSION_NAME)) {
+    return DEFAULT_SESSION_NAME;
+  }
+  let idx = 2;
+  while (taken.has(`session-${idx}`)) {
+    idx += 1;
+  }
+  return `session-${idx}`;
+}
+
+function sendJson(res, statusCode, payload) {
+  const body = JSON.stringify(payload);
+  res.writeHead(statusCode, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store, no-cache, must-revalidate',
+    'Content-Length': Buffer.byteLength(body),
+  });
+  res.end(body);
+}
+
+function readJsonBody(req) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    req.on('data', (chunk) => {
+      total += chunk.length;
+      if (total > MAX_BODY_BYTES) {
+        const err = new Error('Request body too large');
+        err.statusCode = 413;
+        reject(err);
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => {
+      if (chunks.length === 0) {
+        resolve({});
+        return;
+      }
+      const raw = Buffer.concat(chunks).toString('utf8').trim();
+      if (!raw) {
+        resolve({});
+        return;
+      }
+      try {
+        const parsed = JSON.parse(raw);
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          const err = new Error('JSON body must be an object');
+          err.statusCode = 400;
+          reject(err);
+          return;
+        }
+        resolve(parsed);
+      } catch (_) {
+        const err = new Error('Invalid JSON payload');
+        err.statusCode = 400;
+        reject(err);
+      }
+    });
+    req.on('error', reject);
+  });
+}
+
+async function handleApiRequest(req, res, pathname) {
+  const method = (req.method || 'GET').toUpperCase();
+
+  if (pathname === '/api/health' && method === 'GET') {
+    sendJson(res, 200, { ok: true, tmuxEnabled: USE_TMUX });
+    return;
+  }
+
+  if (pathname === '/api/sessions' && method === 'GET') {
+    try {
+      const sessions = await listSessions();
+      sendJson(res, 200, {
+        tmuxEnabled: USE_TMUX,
+        defaultSession: pickDefaultSession(sessions),
+        sessions,
+      });
+    } catch (err) {
+      sendJson(res, 500, { error: 'Failed to list sessions', detail: err.message });
+    }
+    return;
+  }
+
+  if (pathname === '/api/sessions' && method === 'POST') {
+    if (!USE_TMUX) {
+      sendJson(res, 400, { error: 'Multiple sessions require tmux to be enabled (use_tmux: true).' });
+      return;
+    }
+
+    let body;
+    try {
+      body = await readJsonBody(req);
+    } catch (err) {
+      sendJson(res, err.statusCode || 400, { error: err.message });
+      return;
+    }
+
+    try {
+      const existing = await listSessions();
+      let targetName;
+      if (typeof body.name === 'string' && body.name.trim() !== '') {
+        targetName = body.name.trim();
+        if (!isValidSessionName(targetName)) {
+          sendJson(res, 400, {
+            error: 'Invalid session name. Use 1-48 letters, numbers, hyphens, or underscores starting with a letter or number.',
+          });
+          return;
+        }
+        if (existing.some((s) => s.name === targetName)) {
+          sendJson(res, 409, { error: `Session "${targetName}" already exists.` });
+          return;
+        }
+      } else {
+        targetName = generateNextSessionName(existing);
+      }
+
+      const tmuxArgs = ['new-session', '-d', '-s', targetName];
+      const cols = clampInt(body.cols, 20, 500);
+      const rows = clampInt(body.rows, 10, 200);
+      if (cols && rows) {
+        tmuxArgs.push('-x', String(cols), '-y', String(rows));
+      }
+      if (WORK_DIR) {
+        tmuxArgs.push('-c', WORK_DIR);
+      }
+      tmuxArgs.push(ENTRYPOINT_BIN);
+
+      await runTmux(tmuxArgs);
+      const updated = await listSessions();
+      sendJson(res, 201, {
+        name: targetName,
+        created: true,
+        sessions: updated,
+      });
+    } catch (err) {
+      sendJson(res, 500, { error: 'Failed to create session', detail: err.message });
+    }
+    return;
+  }
+
+  const sessionMatch = pathname.match(/^\/api\/sessions\/([^/]+)$/);
+  if (sessionMatch) {
+    let rawTarget;
+    try {
+      rawTarget = decodeURIComponent(sessionMatch[1]);
+    } catch (_) {
+      sendJson(res, 400, { error: 'Malformed session name in URL.' });
+      return;
+    }
+
+    if (!isValidSessionName(rawTarget)) {
+      sendJson(res, 400, { error: 'Invalid session name.' });
+      return;
+    }
+
+    if (!USE_TMUX) {
+      sendJson(res, 400, { error: 'Multiple sessions require tmux to be enabled (use_tmux: true).' });
+      return;
+    }
+
+    if (method === 'PATCH') {
+      let body;
+      try {
+        body = await readJsonBody(req);
+      } catch (err) {
+        sendJson(res, err.statusCode || 400, { error: err.message });
+        return;
+      }
+
+      const candidate = typeof body.newName === 'string' ? body.newName.trim() : typeof body.name === 'string' ? body.name.trim() : '';
+      if (!isValidSessionName(candidate)) {
+        sendJson(res, 400, {
+          error: 'Invalid new session name. Use 1-48 letters, numbers, hyphens, or underscores starting with a letter or number.',
+        });
+        return;
+      }
+
+      try {
+        const existing = await listSessions();
+        if (!existing.some((s) => s.name === rawTarget)) {
+          sendJson(res, 404, { error: `Session "${rawTarget}" not found.` });
+          return;
+        }
+        if (candidate === rawTarget) {
+          sendJson(res, 200, { oldName: rawTarget, name: candidate, sessions: existing });
+          return;
+        }
+        if (existing.some((s) => s.name === candidate)) {
+          sendJson(res, 409, { error: `Session "${candidate}" already exists.` });
+          return;
+        }
+
+        await runTmux(['rename-session', '-t', rawTarget, candidate]);
+        const updated = await listSessions();
+        sendJson(res, 200, {
+          oldName: rawTarget,
+          name: candidate,
+          sessions: updated,
+        });
+      } catch (err) {
+        sendJson(res, 500, { error: 'Failed to rename session', detail: err.message });
+      }
+      return;
+    }
+
+    if (method === 'DELETE') {
+      try {
+        const existing = await listSessions();
+        if (!existing.some((s) => s.name === rawTarget)) {
+          sendJson(res, 404, { error: `Session "${rawTarget}" not found.` });
+          return;
+        }
+
+        await runTmux(['kill-session', '-t', rawTarget]);
+        const updated = await listSessions();
+        sendJson(res, 200, {
+          deleted: rawTarget,
+          defaultSession: pickDefaultSession(updated),
+          remaining: updated.map((s) => s.name),
+          sessions: updated,
+        });
+      } catch (err) {
+        sendJson(res, 500, { error: 'Failed to close session', detail: err.message });
+      }
+      return;
+    }
+
+    sendJson(res, 405, { error: 'Method not allowed' });
+    return;
+  }
+
+  sendJson(res, 404, { error: 'Not found' });
+}
+
+function proxyHttpRequest(req, res) {
+  const headers = Object.assign({}, req.headers, {
+    host: `${TTYD_HOST}:${TTYD_PORT}`,
+  });
+
+  const proxyReq = http.request(
+    {
+      hostname: TTYD_HOST,
+      port: TTYD_PORT,
+      path: req.url,
+      method: req.method,
+      headers,
+    },
+    (proxyRes) => {
+      res.writeHead(proxyRes.statusCode || 502, proxyRes.headers);
+      proxyRes.pipe(res);
+    }
+  );
+
+  proxyReq.on('error', () => {
+    if (!res.headersSent) {
+      res.writeHead(503, {
+        'Content-Type': 'text/plain; charset=utf-8',
+        'Retry-After': '1',
+      });
+      res.end('Antigravity web terminal is starting up, please wait a moment and reload...');
+    } else {
+      res.end();
+    }
+  });
+
+  req.pipe(proxyReq);
+}
+
+function createServer() {
+  const server = http.createServer((req, res) => {
+    let pathname = '/';
+    try {
+      pathname = new URL(req.url || '/', 'http://127.0.0.1').pathname;
+    } catch (_) {
+      pathname = '/';
+    }
+
+    if (pathname === '/api/health' || pathname === '/api/sessions' || pathname.startsWith('/api/sessions/')) {
+      handleApiRequest(req, res, pathname);
+      return;
+    }
+
+    proxyHttpRequest(req, res);
+  });
+
+  server.requestTimeout = 0;
+  server.headersTimeout = 60000;
+  server.keepAliveTimeout = 65000;
+
+  server.on('upgrade', (req, clientSocket, head) => {
+    clientSocket.setNoDelay(true);
+    clientSocket.setTimeout(0);
+
+    const upstream = net.connect(TTYD_PORT, TTYD_HOST, () => {
+      upstream.setNoDelay(true);
+      upstream.setTimeout(0);
+
+      const headerLines = [`${req.method || 'GET'} ${req.url || '/ws'} HTTP/${req.httpVersion || '1.1'}`];
+      const rawHeaders = req.rawHeaders || [];
+      let hasHost = false;
+      for (let i = 0; i < rawHeaders.length; i += 2) {
+        const key = rawHeaders[i];
+        const val = rawHeaders[i + 1];
+        if (key.toLowerCase() === 'host') {
+          headerLines.push(`Host: ${TTYD_HOST}:${TTYD_PORT}`);
+          hasHost = true;
+        } else {
+          headerLines.push(`${key}: ${val}`);
+        }
+      }
+      if (!hasHost) {
+        headerLines.push(`Host: ${TTYD_HOST}:${TTYD_PORT}`);
+      }
+      headerLines.push('', '');
+
+      upstream.write(headerLines.join('\r\n'));
+      if (head && head.length > 0) {
+        upstream.write(head);
+      }
+      upstream.pipe(clientSocket);
+      clientSocket.pipe(upstream);
+    });
+
+    const teardown = () => {
+      try {
+        upstream.destroy();
+      } catch (_) {}
+      try {
+        clientSocket.destroy();
+      } catch (_) {}
+    };
+
+    upstream.on('error', () => {
+      try {
+        clientSocket.end('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n');
+      } catch (_) {}
+      teardown();
+    });
+    clientSocket.on('error', teardown);
+    clientSocket.on('close', teardown);
+    upstream.on('close', teardown);
+  });
+
+  return server;
+}
+
+if (require.main === module) {
+  const server = createServer();
+  server.listen(LISTEN_PORT, LISTEN_HOST, () => {
+    process.stdout.write(
+      `Antigravity session proxy listening on ${LISTEN_HOST}:${LISTEN_PORT} -> ttyd ${TTYD_HOST}:${TTYD_PORT} (tmux=${USE_TMUX})\n`
+    );
+  });
+}
+
+module.exports = {
+  createServer,
+  isValidSessionName,
+  generateNextSessionName,
+  pickDefaultSession,
+};

@@ -1,6 +1,8 @@
 import math
 import pathlib
 import re
+import shutil
+import subprocess
 import unittest
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -414,6 +416,50 @@ class TestAgyTtydHelper(unittest.TestCase):
 
         self.assertEqual(state, "code", f"Unterminated state: {state}")
         self.assertEqual(stack, [], f"Unclosed delimiters: {stack}")
+
+    def test_multi_session_tab_bar_primitives_and_node_syntax(self):
+        required_session_tokens = [
+            "SESSION_STORAGE_KEY",
+            "DEFAULT_SESSION_NAME",
+            "SESSION_NAME_RE",
+            "isValidSessionName",
+            "normalizeSessionNameInput",
+            "getUrlSessionName",
+            "readSavedSessionName",
+            "saveSessionName",
+            "buildIngressUrl",
+            "buildSessionPageUrl",
+            "isNavigatingSession",
+            "navigateToSession",
+            "openRenameSessionModal",
+            "openCloseSessionModal",
+            "createAndSwitchSession",
+            "ensureSessionBarElement",
+            "renderSessionBar",
+            "refreshSessions",
+            "startSessionManager",
+            "agy-session-bar",
+            "agy-session-tabs",
+            "agy-session-modal",
+            "agy-has-session-bar",
+            "api/sessions",
+        ]
+        for token in required_session_tokens:
+            self.assertIn(token, self.js_source, f"Missing multi-session token in agy-ttyd-helper.js: {token}")
+
+        # Must never rely on window.prompt or window.confirm (blocked in some HA Companion App webviews)
+        self.assertNotIn("window.prompt(", self.js_source)
+        self.assertNotIn("window.confirm(", self.js_source)
+
+        # Verify valid JS syntax with node --check when node is available
+        if shutil.which("node"):
+            res = subprocess.run(
+                ["node", "--check", str(HELPER_JS_PATH)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(res.returncode, 0, f"node --check failed: {res.stderr}")
 
 
 if __name__ == "__main__":

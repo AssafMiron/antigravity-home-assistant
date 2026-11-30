@@ -1,10 +1,11 @@
 #!/usr/bin/with-contenv bashio
 # ==============================================================================
 # Home Assistant Add-on: Antigravity Terminal
-# Runs the ttyd web terminal server on Ingress port 7681
+# Runs the ttyd web terminal server on localhost:7682 behind agy-session-proxy
+# (which serves Ingress port 7681 + /api/sessions for multi-session switching)
 # ==============================================================================
 
-bashio::log.info "Starting Antigravity Web Terminal (ttyd) on port 7681..."
+bashio::log.info "Starting Antigravity Web Terminal (ttyd) on 127.0.0.1:7682..."
 
 # Source environment variables
 if [ -f /etc/profile.d/antigravity-ha.sh ]; then
@@ -41,14 +42,16 @@ if [ -s /usr/share/ttyd/index.html ]; then
 fi
 
 exec ttyd \
-    --port 7681 \
-    --interface 0.0.0.0 \
+    --port 7682 \
+    --interface 127.0.0.1 \
     --writable \
+    --url-arg \
     --cwd "${WORK_DIR}" \
     "${INDEX_ARGS[@]}" \
     -t fontSize=14 \
     -t fontFamily="Menlo, Monaco, Consolas, Liberation Mono, Courier New, monospace" \
     -t scrollback=50000 \
+    -t disableLeaveAlert=true \
     -t disableResizeOverlay=true \
     -t macOptionClickForcesSelection=true \
     -t theme='{"background":"#0f1419","foreground":"#e6edf3","cursor":"#58a6ff","selectionBackground":"#264f78"}' \

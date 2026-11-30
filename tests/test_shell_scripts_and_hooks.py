@@ -16,6 +16,8 @@ class TestShellScriptsAndHooks(unittest.TestCase):
     def test_all_shell_scripts_syntax_and_executable(self):
         scripts = [
             ADDON_DIR / "rootfs/etc/cont-init.d/00-setup-antigravity.sh",
+            ADDON_DIR / "rootfs/etc/services.d/session-proxy/run",
+            ADDON_DIR / "rootfs/etc/services.d/session-proxy/finish",
             ADDON_DIR / "rootfs/etc/services.d/ttyd/run",
             ADDON_DIR / "rootfs/etc/services.d/ttyd/finish",
             ADDON_DIR / "rootfs/usr/local/bin/agy-entrypoint",
@@ -546,12 +548,18 @@ class TestShellScriptsAndHooks(unittest.TestCase):
         )
         self.assertNotIn("'JetBrains Mono'", ttyd_run)
         self.assertIn("-t scrollback=50000", ttyd_run)
+        self.assertIn("-t disableLeaveAlert=true", ttyd_run)
         self.assertIn("-t disableResizeOverlay=true", ttyd_run)
+        self.assertIn("--url-arg", ttyd_run)
+        self.assertIn("--port 7682", ttyd_run)
+        self.assertIn("--interface 127.0.0.1", ttyd_run)
         self.assertIn("--index /usr/share/ttyd/index.html", ttyd_run)
         self.assertIn("/usr/local/bin/login-url-watcher", ttyd_run)
 
         # Verify tmux auto-exiting scrollback, user-keys, and status badge, and no BROWSER / xdg-open
         self.assertIn("set -g mouse on", setup_script)
+        self.assertIn("set -g window-size latest", setup_script)
+        self.assertIn("[Antigravity: #S]", setup_script)
         self.assertNotIn("set -g mouse off", setup_script)
         for expected_tmux_token in (
             "copy-mode -e",
@@ -591,6 +599,116 @@ class TestShellScriptsAndHooks(unittest.TestCase):
             'set -g status-right "#{?pane_in_mode,#[bg=#f0883e fg=#0f1419 bold] SCROLL #[default] ,}/homeassistant | %H:%M "',
             rendered,
         )
+
+    def test_agy_entrypoint_multi_session_routing(self):
+        entrypoint = ADDON_DIR / "rootfs/usr/local/bin/agy-entrypoint"
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_path = pathlib.Path(tmpdir)
+            mock_tmux = tmp_path / "tmux"
+            sessions_file = tmp_path / "sessions.txt"
+            log_file = tmp_path / "tmux_invocations.txt"
+
+            mock_tmux.write_text(
+                '#!/usr/bin/env bash\n'
+                f'SESSIONS_FILE="{sessions_file}"\n'
+                f'LOG_FILE="{log_file}"\n'
+                'case "$1" in\n'
+                '  has-session)\n'
+                '    grep -Fxq "$3" "${SESSIONS_FILE}" 2>/dev/null\n'
+                '    exit $?\n'
+                '    ;;\n'
+                '  list-sessions)\n'
+                '    if [ -s "${SESSIONS_FILE}" ]; then\n'
+                '      cat "${SESSIONS_FILE}"\n'
+                '      exit 0\n'
+                '    fi\n'
+                '    exit 1\n'
+                '    ;;\n'
+                '  new-session)\n'
+                '    echo "$*" >> "${LOG_FILE}"\n'
+                '    exit 0\n'
+                '    ;;\n'
+                'esac\n',
+                encoding="utf-8",
+            )
+            mock_tmux.chmod(mock_tmux.stat().st_mode | stat.S_IEXEC)
+
+            base_env = {k: v for k, v in os.environ.items() if k != "TMUX"}
+            base_env["AGY_PROFILE_FILE"] = str(tmp_path / "nonexistent-profile.sh")
+            base_env["AGY_USE_TMUX"] = "true"
+            base_env["AGY_WORK_DIR"] = str(tmp_path)
+            base_env["AGY_TMUX_BIN"] = str(mock_tmux)
+            base_env["AGY_ENTRYPOINT_BIN"] = str(entrypoint)
+
+            # 1. Explicit valid session name -> attaches/creates that session
+            subprocess.run([str(entrypoint), "session-2"], env=base_env, check=True)
+
+            # 2. Invalid/flag-like arg ("--inner" or injection) -> safely falls back to antigravity
+            subprocess.run([str(entrypoint), "--inner"], env=base_env, check=True)
+            subprocess.run([str(entrypoint), "bad;rm -rf /"], env=base_env, check=True)
+
+            # 3. No arg when antigravity does not exist, but dashboards exists -> attaches dashboards
+            sessions_file.write_text("dashboards\n", encoding="utf-8")
+            subprocess.run([str(entrypoint)], env=base_env, check=True)
+
+            # 4. No arg when antigravity AND dashboards exist -> prefers antigravity
+            sessions_file.write_text("dashboards\nantigravity\n", encoding="utf-8")
+            subprocess.run([str(entrypoint)], env=base_env, check=True)
+
+            lines = log_file.read_text(encoding="utf-8").strip().splitlines()
+            self.assertEqual(len(lines), 5)
+            self.assertIn("-s session-2", lines[0])
+            self.assertIn("-s antigravity", lines[1])
+            self.assertIn("-s antigravity", lines[2])
+            self.assertIn("-s dashboards", lines[3])
+            self.assertIn("-s antigravity", lines[4])
+
+    def test_agy_login_url_scans_multiple_tmux_sessions(self):
+        agy_login_url = ADDON_DIR / "rootfs/usr/local/bin/agy-login-url"
+        oauth_url = (
+            "https://accounts.google.com/o/oauth2/auth?access_type=offline"
+            "&client_id=1071006060591-test.apps.googleusercontent.com"
+            "&code_challenge=abc123&response_type=code&state=multi-session-state"
+        )
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_path = pathlib.Path(tmpdir)
+            mock_tmux = tmp_path / "tmux"
+            mock_tmux.write_text(
+                '#!/usr/bin/env bash\n'
+                'case "$1" in\n'
+                '  list-sessions)\n'
+                '    printf "antigravity\\nsession-2\\n"\n'
+                '    ;;\n'
+                '  capture-pane)\n'
+                '    TARGET=""\n'
+                '    for ((i=1; i<=$#; i++)); do\n'
+                '      if [ "${!i}" = "-t" ]; then\n'
+                '        next=$((i+1))\n'
+                '        TARGET="${!next}"\n'
+                '      fi\n'
+                '    done\n'
+                '    if [ "$TARGET" = "session-2" ]; then\n'
+                f'      echo "Visit {oauth_url}"\n'
+                '    else\n'
+                '      echo "Ready in main session"\n'
+                '    fi\n'
+                '    ;;\n'
+                'esac\n',
+                encoding="utf-8",
+            )
+            mock_tmux.chmod(mock_tmux.stat().st_mode | stat.S_IEXEC)
+
+            env = {k: v for k, v in os.environ.items() if k not in ("AGY_TMUX_SESSION", "AGY_PANE_CAPTURE_FILE")}
+            env["AGY_TMUX_BIN"] = str(mock_tmux)
+
+            res = subprocess.run(
+                [str(agy_login_url), "--print-only"],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertEqual(res.stdout.strip(), oauth_url)
 
 
 if __name__ == "__main__":

@@ -2,26 +2,68 @@
 # ==============================================================================
 # Antigravity Terminal Entrypoint
 # Launched by ttyd when a user opens the Home Assistant sidebar panel.
+# Supports multiple persistent tmux sessions via optional session name arg ($1).
 # ==============================================================================
 
-if [ -f /etc/profile.d/antigravity-ha.sh ]; then
-    # shellcheck disable=SC1091
-    source /etc/profile.d/antigravity-ha.sh
+PROFILE_FILE="${AGY_PROFILE_FILE:-/etc/profile.d/antigravity-ha.sh}"
+if [ -f "${PROFILE_FILE}" ]; then
+    # shellcheck disable=SC1090
+    source "${PROFILE_FILE}"
 fi
 
 WORK_DIR="${AGY_WORK_DIR:-/homeassistant}"
 [ ! -d "${WORK_DIR}" ] && [ -d /config ] && WORK_DIR="/config"
 cd "${WORK_DIR}" 2>/dev/null || cd /homeassistant 2>/dev/null || cd /config || true
 
+TMUX_BIN="${AGY_TMUX_BIN:-tmux}"
+ENTRYPOINT_BIN="${AGY_ENTRYPOINT_BIN:-/usr/local/bin/agy-entrypoint}"
+DEFAULT_SESSION="antigravity"
+REQUESTED_SESSION="${1:-}"
+
+is_valid_session_name() {
+    local name="$1"
+    [[ "${name}" =~ ^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$ ]]
+}
+
+resolve_target_session() {
+    if [ -n "${REQUESTED_SESSION}" ] && is_valid_session_name "${REQUESTED_SESSION}"; then
+        printf '%s' "${REQUESTED_SESSION}"
+        return 0
+    fi
+
+    if "${TMUX_BIN}" has-session -t "${DEFAULT_SESSION}" 2>/dev/null; then
+        printf '%s' "${DEFAULT_SESSION}"
+        return 0
+    fi
+
+    local first_existing
+    first_existing="$("${TMUX_BIN}" list-sessions -F '#{session_name}' 2>/dev/null | head -n 1 || true)"
+    if [ -n "${first_existing}" ] && is_valid_session_name "${first_existing}"; then
+        printf '%s' "${first_existing}"
+        return 0
+    fi
+
+    printf '%s' "${DEFAULT_SESSION}"
+}
+
 # If tmux is enabled and we are not already inside tmux, attach or create session
-if [ "${AGY_USE_TMUX}" = "true" ] && [ -z "${TMUX}" ]; then
-    exec tmux new-session -A -s antigravity "/usr/local/bin/agy-entrypoint --inner"
+if [ "${AGY_USE_TMUX:-}" = "true" ] && [ -z "${TMUX:-}" ]; then
+    TARGET_SESSION="$(resolve_target_session)"
+    exec "${TMUX_BIN}" new-session -A -s "${TARGET_SESSION}" "${ENTRYPOINT_BIN}"
+fi
+
+ACTIVE_SESSION=""
+if [ -n "${TMUX:-}" ]; then
+    ACTIVE_SESSION="$("${TMUX_BIN}" display-message -p '#S' 2>/dev/null || true)"
 fi
 
 clear
 echo -e "\033[1;34m====================================================================\033[0m"
 echo -e "\033[1;36m  🚀 Google Antigravity Terminal for Home Assistant\033[0m"
 echo -e "\033[1;34m====================================================================\033[0m"
+if [ -n "${ACTIVE_SESSION}" ]; then
+    echo -e "  • \033[1mSession:\033[0m           \033[36m${ACTIVE_SESSION}\033[0m"
+fi
 echo -e "  • \033[1mWorking Directory:\033[0m $(pwd)"
 echo -e "  • \033[1mHA Harness:\033[0m        Active (~/.gemini/config/)"
 echo -e "  • \033[1mHA Helper CLI:\033[0m     \033[32mha\033[0m (Supervisor CLI) & \033[32mha-api\033[0m (REST API)"
@@ -34,7 +76,7 @@ echo -e "     - Type \033[1;32magy\033[0m at any time to start or resume Antigra
 echo -e "\033[1;34m====================================================================\033[0m"
 echo ""
 
-if [ "${AGY_AUTO_LAUNCH}" = "true" ]; then
+if [ "${AGY_AUTO_LAUNCH:-}" = "true" ]; then
     if command -v agy >/dev/null 2>&1; then
         echo -e "\033[1;32mStarting Antigravity CLI (agy)...\033[0m"
         echo ""

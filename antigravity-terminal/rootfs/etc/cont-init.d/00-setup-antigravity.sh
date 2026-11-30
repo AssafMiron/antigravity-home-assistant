@@ -125,6 +125,7 @@ set -g allow-passthrough on
 set -as terminal-features ',*:clipboard'
 set -ag terminal-overrides ',*:Ms=\E]52;%p1%s;%p2%s\007'
 set -g history-limit 50000
+set -g window-size latest
 set -g default-terminal "screen-256color"
 
 # Auto-exiting scroll/copy mode via mouse wheel or mobile touch gestures (3 lines/tick)
@@ -153,8 +154,8 @@ bind -T copy-mode-vi User2 send-keys -X cancel
 
 set -g status-bg "#1a73e8"
 set -g status-fg "#ffffff"
-set -g status-left " [Antigravity HA] "
-set -g status-left-length 20
+set -g status-left " [Antigravity: #S] "
+set -g status-left-length 36
 set -g status-right "#{?pane_in_mode,#[bg=#f0883e fg=#0f1419 bold] SCROLL #[default] ,}${WORK_DIR_VAL} | %H:%M "
 EOF
 
