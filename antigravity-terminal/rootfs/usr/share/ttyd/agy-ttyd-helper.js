@@ -11,8 +11,13 @@
  *    with a plain-HTTP fallback and multi-line URL unwrapping.
  * 3. Adds smooth single-finger mobile touch scrolling with momentum inertia,
  *    pull-to-refresh prevention, soft-keyboard auto-dismiss on scroll-up,
- *    responsive per-device font sizing/zoom, and a collapsible floating toolbar
- *    for paging, bottom-jump, zoom, and TUI shortcuts (including Ctrl+O).
+ *    responsive per-device font sizing/zoom, and a collapsible top utility bar
+ *    for copy/paste, paging, bottom-jump, zoom, and keyboard toggle.
+ * 4. Adds a visualViewport-aware bottom mobile key bar (Esc, sticky Ctrl with
+ *    IME/SwiftKey interception, Ctrl+C, Tab/Shift+Tab, repeatable arrows and
+ *    Backspace, Home/End, Ctrl+O), a native Compose drawer (fixing mobile
+ *    keyboard autocorrect, word deletion, and paste), and a long-press Copy
+ *    Sheet rendering selectable <pre> text with one-tap Copy Line/Screen/All.
  */
 (function () {
   'use strict';
@@ -199,6 +204,16 @@
     return done;
   }
 
+  function isOverlayTarget(target) {
+    return Boolean(
+      target &&
+        typeof target.closest === 'function' &&
+        target.closest(
+          '#agy-terminal-toolbar-wrap, #agy-mobile-bar-wrap, #agy-compose-panel, #agy-copy-modal'
+        )
+    );
+  }
+
   let toast = null;
   let toastTimer = 0;
   function showToast(message) {
@@ -209,17 +224,20 @@
       toast.setAttribute('role', 'status');
       toast.style.cssText = [
         'position:fixed',
-        'bottom:max(28px, calc(12px + env(safe-area-inset-bottom, 0px)))',
-        'right:max(12px, env(safe-area-inset-right, 0px))',
-        'z-index:25',
+        'top:max(12px, calc(12px + var(--agy-vv-top, 0px) + env(safe-area-inset-top, 0px)))',
+        'left:50%',
+        'transform:translateX(-50%)',
+        'z-index:45',
         'background:#161b22',
         'color:#e6edf3',
         'border:1px solid #30363d',
-        'padding:6px 10px',
+        'padding:6px 12px',
         'border-radius:6px',
-        'font:13px sans-serif',
+        'font:13px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
+        'box-shadow:0 4px 14px rgba(0,0,0,0.45)',
         'pointer-events:none',
-        'transition:opacity 0.3s ease',
+        'white-space:nowrap',
+        'transition:opacity 0.25s ease',
         'opacity:0',
       ].join(';');
       document.body.appendChild(toast);
@@ -229,7 +247,7 @@
     clearTimeout(toastTimer);
     toastTimer = setTimeout(() => {
       toast.style.opacity = '0';
-    }, 1500);
+    }, 1600);
   }
 
   function copyToClipboard(rawText, notify) {
@@ -305,13 +323,13 @@
       '#agy-terminal-toolbar-wrap {',
       '  --agy-btn-size: 28px;',
       '  position: fixed;',
-      '  top: max(8px, env(safe-area-inset-top, 0px));',
-      '  right: max(8px, env(safe-area-inset-right, 0px));',
-      '  z-index: 20;',
+      '  top: max(6px, calc(6px + var(--agy-vv-top, 0px) + env(safe-area-inset-top, 0px)));',
+      '  right: max(6px, env(safe-area-inset-right, 0px));',
+      '  z-index: 25;',
       '  display: flex;',
       '  align-items: center;',
       '  gap: 4px;',
-      '  max-inline-size: calc(100vw - 16px - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px));',
+      '  max-inline-size: calc(100vw - 12px - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px));',
       '  padding: 3px;',
       '  background: rgba(22, 27, 34, 0.92);',
       '  border: 1px solid #30363d;',
@@ -323,7 +341,7 @@
       '  touch-action: manipulation;',
       '}',
       '@media (pointer: coarse) {',
-      '  #agy-terminal-toolbar-wrap { --agy-btn-size: 44px; }',
+      '  #agy-terminal-toolbar-wrap { --agy-btn-size: 36px; }',
       '}',
       '#agy-terminal-toolbar {',
       '  display: flex;',
@@ -392,7 +410,9 @@
       '  #agy-terminal-toolbar-wrap button:active { scale: 0.96; }',
       '}',
       '@media (forced-colors: active) {',
-      '  #agy-terminal-toolbar-wrap, #agy-terminal-toolbar-wrap button {',
+      '  #agy-terminal-toolbar-wrap, #agy-terminal-toolbar-wrap button,',
+      '  #agy-mobile-bar-wrap, #agy-mobile-bar-wrap button,',
+      '  #agy-compose-panel, #agy-copy-modal .agy-modal-card {',
       '    border: 1px solid ButtonText;',
       '    background: ButtonFace;',
       '    color: ButtonText;',
@@ -400,6 +420,232 @@
       '  #agy-terminal-toolbar [role="separator"] {',
       '    border-inline-start-color: ButtonText;',
       '  }',
+      '}',
+      /* Compact Bottom Key Bar + Compose Drawer */
+      '#agy-mobile-bar-wrap {',
+      '  --agy-key-h: 34px;',
+      '  position: fixed;',
+      '  left: max(4px, env(safe-area-inset-left, 0px));',
+      '  right: max(4px, env(safe-area-inset-right, 0px));',
+      '  bottom: max(4px, calc(var(--agy-kb-offset, 0px) + env(safe-area-inset-bottom, 0px)));',
+      '  z-index: 30;',
+      '  display: flex;',
+      '  flex-direction: column;',
+      '  align-items: flex-end;',
+      '  gap: 4px;',
+      '  pointer-events: none;',
+      '  font: 600 12px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;',
+      '}',
+      '@media (pointer: coarse) {',
+      '  #agy-mobile-bar-wrap { --agy-key-h: 36px; }',
+      '}',
+      '#agy-mobile-bar-wrap.agy-bar-expanded {',
+      '  align-items: stretch;',
+      '}',
+      '#agy-mobile-keybar {',
+      '  pointer-events: auto;',
+      '  display: flex;',
+      '  align-items: center;',
+      '  gap: 4px;',
+      '  padding: 3px;',
+      '  background: rgba(22, 27, 34, 0.95);',
+      '  border: 1px solid #30363d;',
+      '  border-radius: 8px;',
+      '  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.5);',
+      '  backdrop-filter: blur(8px);',
+      '  max-inline-size: 100%;',
+      '  touch-action: manipulation;',
+      '}',
+      '#agy-mobile-keys-strip {',
+      '  display: flex;',
+      '  align-items: center;',
+      '  gap: 4px;',
+      '  flex: 1 1 auto;',
+      '  min-inline-size: 0;',
+      '  overflow-x: auto;',
+      '  scrollbar-width: none;',
+      '  -webkit-overflow-scrolling: touch;',
+      '  touch-action: pan-x;',
+      '}',
+      '#agy-mobile-keys-strip::-webkit-scrollbar { display: none; }',
+      '#agy-mobile-keys-strip[hidden], #agy-mobile-compose-btn[hidden] { display: none; }',
+      '#agy-mobile-bar-wrap button {',
+      '  min-inline-size: var(--agy-key-h);',
+      '  min-block-size: var(--agy-key-h);',
+      '  padding: 0 8px;',
+      '  margin: 0;',
+      '  flex-shrink: 0;',
+      '  display: inline-flex;',
+      '  align-items: center;',
+      '  justify-content: center;',
+      '  background: #21262d;',
+      '  color: #e6edf3;',
+      '  border: 1px solid #30363d;',
+      '  border-radius: 6px;',
+      '  font: inherit;',
+      '  line-height: 1;',
+      '  white-space: nowrap;',
+      '  cursor: pointer;',
+      '  user-select: none;',
+      '  -webkit-user-select: none;',
+      '  touch-action: manipulation;',
+      '}',
+      '#agy-mobile-bar-wrap button.agy-key-active {',
+      '  background: #1f6feb;',
+      '  border-color: #58a6ff;',
+      '  color: #ffffff;',
+      '}',
+      '#agy-mobile-bar-wrap button.agy-key-danger {',
+      '  color: #ff7b72;',
+      '}',
+      '#agy-mobile-bar-wrap button.agy-key-primary {',
+      '  background: #1f6feb;',
+      '  border-color: #388bfd;',
+      '  color: #ffffff;',
+      '}',
+      '#agy-compose-panel {',
+      '  pointer-events: auto;',
+      '  display: flex;',
+      '  flex-direction: column;',
+      '  gap: 6px;',
+      '  padding: 6px;',
+      '  background: rgba(15, 20, 25, 0.97);',
+      '  border: 1px solid #388bfd;',
+      '  border-radius: 10px;',
+      '  box-shadow: 0 -4px 20px rgba(0, 0, 0, 0.6);',
+      '  backdrop-filter: blur(10px);',
+      '}',
+      '#agy-compose-panel[hidden] { display: none; }',
+      '#agy-compose-header {',
+      '  display: flex;',
+      '  align-items: center;',
+      '  justify-content: space-between;',
+      '  gap: 4px;',
+      '}',
+      '#agy-compose-title {',
+      '  color: #8b949e;',
+      '  font-size: 11px;',
+      '  font-weight: 600;',
+      '  padding-inline-start: 2px;',
+      '  white-space: nowrap;',
+      '}',
+      '#agy-compose-actions {',
+      '  display: flex;',
+      '  align-items: center;',
+      '  gap: 4px;',
+      '  flex-wrap: nowrap;',
+      '  overflow-x: auto;',
+      '  scrollbar-width: none;',
+      '}',
+      '#agy-compose-actions::-webkit-scrollbar { display: none; }',
+      '#agy-compose-actions button {',
+      '  min-block-size: 30px;',
+      '  min-inline-size: 30px;',
+      '  padding: 0 8px;',
+      '  font-size: 12px;',
+      '}',
+      '#agy-compose-input {',
+      '  width: 100%;',
+      '  box-sizing: border-box;',
+      '  min-height: 44px;',
+      '  max-height: 112px;',
+      '  padding: 8px 10px;',
+      '  background: #161b22;',
+      '  color: #e6edf3;',
+      '  border: 1px solid #30363d;',
+      '  border-radius: 6px;',
+      '  font: 400 15px/1.35 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;',
+      '  resize: none;',
+      '  outline: none;',
+      '  user-select: text;',
+      '  -webkit-user-select: text;',
+      '}',
+      '#agy-compose-input:focus {',
+      '  border-color: #58a6ff;',
+      '}',
+      /* Native Selectable Copy Modal */
+      '#agy-copy-modal {',
+      '  position: fixed;',
+      '  inset: 0;',
+      '  z-index: 40;',
+      '  background: rgba(0, 0, 0, 0.72);',
+      '  display: flex;',
+      '  align-items: center;',
+      '  justify-content: center;',
+      '  padding: max(10px, env(safe-area-inset-top, 0px)) max(10px, env(safe-area-inset-right, 0px)) max(10px, env(safe-area-inset-bottom, 0px)) max(10px, env(safe-area-inset-left, 0px));',
+      '  box-sizing: border-box;',
+      '}',
+      '#agy-copy-modal[hidden] { display: none; }',
+      '#agy-copy-modal .agy-modal-card {',
+      '  width: min(720px, 100%);',
+      '  height: min(78vh, 620px);',
+      '  display: flex;',
+      '  flex-direction: column;',
+      '  gap: 8px;',
+      '  padding: 10px;',
+      '  background: #0f1419;',
+      '  border: 1px solid #30363d;',
+      '  border-radius: 10px;',
+      '  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.65);',
+      '  color: #e6edf3;',
+      '  font: 600 13px/1.2 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;',
+      '  box-sizing: border-box;',
+      '}',
+      '#agy-copy-modal .agy-modal-head {',
+      '  display: flex;',
+      '  align-items: center;',
+      '  justify-content: space-between;',
+      '  gap: 6px;',
+      '  flex-wrap: wrap;',
+      '}',
+      '#agy-copy-modal .agy-modal-btns {',
+      '  display: flex;',
+      '  align-items: center;',
+      '  gap: 6px;',
+      '}',
+      '#agy-copy-modal button {',
+      '  min-block-size: 34px;',
+      '  padding: 0 10px;',
+      '  background: #21262d;',
+      '  color: #e6edf3;',
+      '  border: 1px solid #30363d;',
+      '  border-radius: 6px;',
+      '  font: 600 12px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;',
+      '  cursor: pointer;',
+      '  touch-action: manipulation;',
+      '}',
+      '#agy-copy-modal button.agy-key-primary {',
+      '  background: #1f6feb;',
+      '  border-color: #388bfd;',
+      '  color: #ffffff;',
+      '}',
+      '#agy-copy-modal .agy-modal-hint {',
+      '  color: #8b949e;',
+      '  font-size: 11px;',
+      '  font-weight: 400;',
+      '}',
+      '#agy-copy-content {',
+      '  flex: 1 1 auto;',
+      '  width: 100%;',
+      '  margin: 0;',
+      '  box-sizing: border-box;',
+      '  padding: 10px;',
+      '  background: #161b22;',
+      '  color: #e6edf3;',
+      '  border: 1px solid #30363d;',
+      '  border-radius: 6px;',
+      '  font: 400 12px/1.45 Menlo, Monaco, Consolas, "Liberation Mono", monospace;',
+      '  white-space: pre-wrap;',
+      '  word-break: break-word;',
+      '  overflow-y: auto;',
+      '  user-select: text;',
+      '  -webkit-user-select: text;',
+      '  -webkit-touch-callout: default;',
+      '  -webkit-overflow-scrolling: touch;',
+      '}',
+      '#agy-copy-content .agy-copy-line-focus {',
+      '  background: rgba(56, 139, 253, 0.25);',
+      '  border-radius: 3px;',
       '}',
     ].join('\n');
     head.appendChild(style);
@@ -423,6 +669,155 @@
       return true;
     }
     return false;
+  }
+
+  function pasteToTerminal(term, text) {
+    if (!term || !text) return false;
+    if (typeof term.paste === 'function') {
+      term.paste(text);
+      return true;
+    }
+    return sendTermInput(term, text);
+  }
+
+  // Sticky Ctrl modifier state (intercepts next user keystroke even on SwiftKey/IME)
+  let ctrlArmed = false;
+  const ctrlButtons = new Set();
+
+  function setCtrlArmed(next) {
+    const val = Boolean(next);
+    if (ctrlArmed === val) return;
+    ctrlArmed = val;
+    ctrlButtons.forEach((btn) => {
+      btn.setAttribute('aria-pressed', String(ctrlArmed));
+      btn.classList.toggle('agy-key-active', ctrlArmed);
+    });
+  }
+
+  function toCtrlChar(ch) {
+    if (!ch || typeof ch !== 'string') return null;
+    const code = ch.charCodeAt(0);
+    if (code >= 97 && code <= 122) return String.fromCharCode(code - 96); // a-z
+    if (code >= 65 && code <= 90) return String.fromCharCode(code - 64); // A-Z
+    if (ch === '@' || ch === ' ') return '\x00';
+    if (ch === '[') return '\x1b';
+    if (ch === '\\') return '\x1c';
+    if (ch === ']') return '\x1d';
+    if (ch === '^') return '\x1e';
+    if (ch === '_') return '\x1f';
+    if (ch === '?') return '\x7f';
+    return null;
+  }
+
+  function installCtrlAndInputHook(term) {
+    if (!term) return;
+
+    const coreService = term._core && term._core.coreService;
+    if (
+      coreService &&
+      typeof coreService.triggerDataEvent === 'function' &&
+      !coreService.__agyCtrlWrapped
+    ) {
+      coreService.__agyCtrlWrapped = true;
+      const origTrigger = coreService.triggerDataEvent.bind(coreService);
+      coreService.triggerDataEvent = function (data, wasFromUserInput) {
+        if (ctrlArmed && wasFromUserInput && typeof data === 'string' && data.length > 0) {
+          const ctrlSeq = toCtrlChar(data[0]);
+          setCtrlArmed(false);
+          if (ctrlSeq !== null) {
+            const rest = data.length > 1 ? data.slice(1) : '';
+            return origTrigger(ctrlSeq + rest, true);
+          }
+        }
+        return origTrigger(data, wasFromUserInput);
+      };
+    }
+
+    const textarea =
+      (term.textarea) ||
+      (term.element && term.element.querySelector('.xterm-helper-textarea')) ||
+      document.querySelector('.xterm-helper-textarea');
+    if (textarea && !textarea.__agyInputHardened) {
+      textarea.__agyInputHardened = true;
+      textarea.setAttribute('autocomplete', 'off');
+      textarea.setAttribute('autocorrect', 'off');
+      textarea.setAttribute('autocapitalize', 'none');
+      textarea.setAttribute('spellcheck', 'false');
+      textarea.setAttribute('data-gramm', 'false');
+      textarea.setAttribute('data-gramm_editor', 'false');
+      textarea.setAttribute('data-enable-grammarly', 'false');
+      textarea.setAttribute('data-lpignore', 'true');
+      textarea.setAttribute('aria-autocomplete', 'none');
+      textarea.setAttribute('enterkeyhint', 'send');
+
+      textarea.addEventListener(
+        'beforeinput',
+        (e) => {
+          if (e.inputType === 'deleteWordBackward') {
+            e.preventDefault();
+            sendTermInput(term, '\x17');
+          }
+        },
+        true
+      );
+    }
+  }
+
+  function sendArrowKey(term, dir) {
+    if (!term) return;
+    if (ctrlArmed) {
+      setCtrlArmed(false);
+      const ctrlMap = {
+        up: '\x1b[1;5A',
+        down: '\x1b[1;5B',
+        right: '\x1b[1;5C',
+        left: '\x1b[1;5D',
+      };
+      sendTermInput(term, ctrlMap[dir]);
+      return;
+    }
+    const appMode = Boolean(term.modes && term.modes.applicationCursorKeysMode);
+    const map = appMode
+      ? { up: '\x1bOA', down: '\x1bOB', right: '\x1bOC', left: '\x1bOD' }
+      : { up: '\x1b[A', down: '\x1b[B', right: '\x1b[C', left: '\x1b[D' };
+    sendTermInput(term, map[dir]);
+  }
+
+  function sendNavKey(term, kind) {
+    if (!term) return;
+    const appMode = Boolean(term.modes && term.modes.applicationCursorKeysMode);
+    if (kind === 'home') {
+      sendTermInput(term, appMode ? '\x1bOH' : '\x1b[H');
+    } else if (kind === 'end') {
+      sendTermInput(term, appMode ? '\x1bOF' : '\x1b[F');
+    }
+  }
+
+  function installViewportSync() {
+    if (window.__agyViewportSyncInstalled) return;
+    window.__agyViewportSyncInstalled = true;
+
+    function sync() {
+      const root = document.documentElement;
+      if (!root) return;
+      const vv = window.visualViewport;
+      if (vv) {
+        const kbOffset = Math.max(0, Math.round(window.innerHeight - (vv.offsetTop + vv.height)));
+        const vvTop = Math.max(0, Math.round(vv.offsetTop));
+        root.style.setProperty('--agy-kb-offset', kbOffset + 'px');
+        root.style.setProperty('--agy-vv-top', vvTop + 'px');
+      } else {
+        root.style.setProperty('--agy-kb-offset', '0px');
+        root.style.setProperty('--agy-vv-top', '0px');
+      }
+    }
+
+    sync();
+    window.addEventListener('resize', sync, { passive: true });
+    if (window.visualViewport) {
+      window.visualViewport.addEventListener('resize', sync, { passive: true });
+      window.visualViewport.addEventListener('scroll', sync, { passive: true });
+    }
   }
 
   function isTmuxMouseActive(term) {
@@ -657,7 +1052,7 @@
     term.element.addEventListener(
       'touchstart',
       (e) => {
-        if (e.target && typeof e.target.closest === 'function' && e.target.closest('#agy-terminal-toolbar-wrap')) {
+        if (isOverlayTarget(e.target)) {
           return;
         }
         cancelMomentum();
@@ -831,7 +1226,7 @@
     term.element.addEventListener(
       'pointerdown',
       (e) => {
-        if (e.target && typeof e.target.closest === 'function' && e.target.closest('#agy-terminal-toolbar-wrap')) {
+        if (isOverlayTarget(e.target)) {
           return;
         }
         if (e.isPrimary === false) return;
@@ -865,6 +1260,105 @@
         }
       },
       { passive: true }
+    );
+  }
+
+  function attachLongPressCopy(term) {
+    if (!term || !term.element || term.element.__agyLongPressAttached) return;
+    term.element.__agyLongPressAttached = true;
+
+    let lpTimer = 0;
+    let startX = 0;
+    let startY = 0;
+    let triggered = false;
+    let suppressContextUntil = 0;
+
+    function cancelTimer() {
+      if (lpTimer) {
+        clearTimeout(lpTimer);
+        lpTimer = 0;
+      }
+    }
+
+    term.element.addEventListener(
+      'touchstart',
+      (e) => {
+        cancelTimer();
+        triggered = false;
+        if (isOverlayTarget(e.target)) return;
+        if (!e.touches || e.touches.length !== 1) return;
+        const touch = e.touches[0];
+        startX = touch.clientX;
+        startY = touch.clientY;
+        lpTimer = setTimeout(() => {
+          lpTimer = 0;
+          triggered = true;
+          suppressContextUntil = Date.now() + 900;
+          const activeEl = document.activeElement;
+          if (activeEl && activeEl.classList && activeEl.classList.contains('xterm-helper-textarea')) {
+            activeEl.blur();
+          }
+          try {
+            if (navigator.vibrate) navigator.vibrate(20);
+          } catch (_) {}
+          const cell = mapPointToTerminalCell(term, startX, startY);
+          openCopyModal(term, cell ? cell.bufferRow : null);
+        }, 480);
+      },
+      { passive: true }
+    );
+
+    term.element.addEventListener(
+      'touchmove',
+      (e) => {
+        if (!lpTimer) return;
+        if (!e.touches || e.touches.length !== 1) {
+          cancelTimer();
+          return;
+        }
+        const touch = e.touches[0];
+        if (Math.hypot(touch.clientX - startX, touch.clientY - startY) > 10) {
+          cancelTimer();
+        }
+      },
+      { passive: true }
+    );
+
+    term.element.addEventListener(
+      'touchend',
+      (e) => {
+        cancelTimer();
+        if (triggered) {
+          triggered = false;
+          if (e.cancelable) e.preventDefault();
+        }
+      },
+      { passive: false }
+    );
+
+    term.element.addEventListener(
+      'touchcancel',
+      () => {
+        cancelTimer();
+        triggered = false;
+      },
+      { passive: true }
+    );
+
+    term.element.addEventListener(
+      'contextmenu',
+      (e) => {
+        if (isOverlayTarget(e.target)) return;
+        const isTouchLike =
+          Date.now() < suppressContextUntil ||
+          e.pointerType === 'touch' ||
+          (typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches);
+        if (isTouchLike) {
+          e.preventDefault();
+          e.stopPropagation();
+        }
+      },
+      true
     );
   }
 
@@ -952,6 +1446,314 @@
     }
   }
 
+  function extractTerminalLineItems(term, visibleOnly, maxLines) {
+    if (!term || !term.buffer || !term.buffer.active) return [];
+    const buf = term.buffer.active;
+    const total = buf.length;
+    const rows = Math.max(1, term.rows || 24);
+    const start = visibleOnly
+      ? Math.max(0, buf.viewportY || 0)
+      : Math.max(0, total - (maxLines || 250));
+    const end = visibleOnly ? Math.min(total, start + rows) : total;
+
+    const out = [];
+    for (let i = start; i < end; i++) {
+      const line = buf.getLine(i);
+      if (!line) continue;
+      const text = line.translateToString(true);
+      if (line.isWrapped && out.length > 0) {
+        out[out.length - 1].text += text;
+        out[out.length - 1].endRow = i;
+      } else {
+        out.push({ text, startRow: i, endRow: i });
+      }
+    }
+    while (out.length > 0 && out[out.length - 1].text.trim() === '') {
+      out.pop();
+    }
+    while (out.length > 0 && out[0].text.trim() === '') {
+      out.shift();
+    }
+    return out;
+  }
+
+  function extractTerminalText(term, visibleOnly, maxLines) {
+    return extractTerminalLineItems(term, visibleOnly, maxLines)
+      .map((item) => item.text)
+      .join('\n');
+  }
+
+  let copyModalEl = null;
+  let copyModalContentEl = null;
+  let copyLineBtnEl = null;
+  let copyFocusedLineText = '';
+  let copyAllPlainText = '';
+
+  function closeCopyModal() {
+    if (copyModalEl) {
+      copyModalEl.hidden = true;
+    }
+    try {
+      const sel = window.getSelection && window.getSelection();
+      if (sel && sel.removeAllRanges) sel.removeAllRanges();
+    } catch (_) {}
+  }
+
+  function openCopyModal(term, focusBufferRow) {
+    if (!document.body) return;
+    if (!copyModalEl) {
+      const modal = document.createElement('div');
+      modal.id = 'agy-copy-modal';
+      modal.setAttribute('role', 'dialog');
+      modal.setAttribute('aria-modal', 'true');
+      modal.setAttribute('aria-label', 'Copy terminal text');
+
+      const card = document.createElement('div');
+      card.className = 'agy-modal-card';
+
+      const head = document.createElement('div');
+      head.className = 'agy-modal-head';
+
+      const title = document.createElement('span');
+      title.textContent = 'Select & Copy';
+
+      const btns = document.createElement('div');
+      btns.className = 'agy-modal-btns';
+
+      const copyLineBtn = makeToolbarButton(
+        'Copy Line',
+        'Copy tapped line',
+        'Copy the line you long-pressed',
+        () => {
+          const nativeSel = window.getSelection ? window.getSelection().toString() : '';
+          const txt = (nativeSel && nativeSel.trim()) ? nativeSel : copyFocusedLineText;
+          if (txt) {
+            copyToClipboard(txt, true);
+            closeCopyModal();
+          }
+        }
+      );
+      copyLineBtn.classList.add('agy-key-primary');
+      copyLineBtn.hidden = true;
+
+      const copyVisBtn = makeToolbarButton(
+        'Copy Screen',
+        'Copy visible screen',
+        'Copy currently visible terminal lines',
+        () => {
+          const t = toolbarTerm || window.term;
+          const txt = extractTerminalText(t, true);
+          if (txt) {
+            copyToClipboard(txt, true);
+            closeCopyModal();
+          }
+        }
+      );
+
+      const copyAllBtn = makeToolbarButton(
+        'Copy All',
+        'Copy recent output',
+        'Copy recent terminal scrollback',
+        () => {
+          if (copyAllPlainText) {
+            copyToClipboard(copyAllPlainText, true);
+            closeCopyModal();
+          }
+        }
+      );
+
+      const closeBtn = makeToolbarButton('✕', 'Close copy dialog', 'Close', closeCopyModal);
+
+      btns.appendChild(copyLineBtn);
+      btns.appendChild(copyVisBtn);
+      btns.appendChild(copyAllBtn);
+      btns.appendChild(closeBtn);
+      head.appendChild(title);
+      head.appendChild(btns);
+
+      const hint = document.createElement('div');
+      hint.className = 'agy-modal-hint';
+      hint.textContent = 'Long-press or drag handles below to select text, then tap Copy.';
+
+      const pre = document.createElement('pre');
+      pre.id = 'agy-copy-content';
+
+      card.appendChild(head);
+      card.appendChild(hint);
+      card.appendChild(pre);
+      modal.appendChild(card);
+
+      modal.addEventListener('click', (e) => {
+        if (e.target === modal) closeCopyModal();
+      });
+      modal.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          closeCopyModal();
+        }
+      });
+
+      document.body.appendChild(modal);
+      copyModalEl = modal;
+      copyModalContentEl = pre;
+      copyLineBtnEl = copyLineBtn;
+    }
+
+    const items = extractTerminalLineItems(term, false, 250);
+    copyAllPlainText = items.map((it) => it.text).join('\n');
+    copyFocusedLineText = '';
+    copyModalContentEl.textContent = '';
+
+    let focusedSpan = null;
+    if (items.length === 0) {
+      copyModalContentEl.textContent = '(Terminal buffer is empty)';
+    } else {
+      const frag = document.createDocumentFragment();
+      const hasFocusRow = typeof focusBufferRow === 'number' && Number.isFinite(focusBufferRow);
+      for (let i = 0; i < items.length; i++) {
+        const item = items[i];
+        const span = document.createElement('span');
+        span.className = 'agy-copy-line';
+        span.textContent = item.text;
+        if (hasFocusRow && focusBufferRow >= item.startRow && focusBufferRow <= item.endRow) {
+          span.classList.add('agy-copy-line-focus');
+          focusedSpan = span;
+          copyFocusedLineText = item.text.trim();
+        }
+        frag.appendChild(span);
+        if (i < items.length - 1) {
+          frag.appendChild(document.createTextNode('\n'));
+        }
+      }
+      copyModalContentEl.appendChild(frag);
+    }
+
+    if (copyLineBtnEl) {
+      copyLineBtnEl.hidden = !copyFocusedLineText;
+    }
+
+    copyModalEl.hidden = false;
+    requestAnimationFrame(() => {
+      if (!copyModalContentEl) return;
+      if (focusedSpan) {
+        try {
+          focusedSpan.scrollIntoView({ block: 'center' });
+          if (copyFocusedLineText && window.getSelection && document.createRange) {
+            const range = document.createRange();
+            range.selectNodeContents(focusedSpan);
+            const sel = window.getSelection();
+            sel.removeAllRanges();
+            sel.addRange(range);
+          }
+        } catch (_) {}
+      } else {
+        copyModalContentEl.scrollTop = copyModalContentEl.scrollHeight;
+      }
+    });
+  }
+
+  function handleCopyAction(term) {
+    if (term && typeof term.hasSelection === 'function' && term.hasSelection()) {
+      const sel = term.getSelection();
+      if (sel) {
+        copyToClipboard(sel, true);
+        return;
+      }
+    }
+    openCopyModal(term);
+  }
+
+  let openComposePanelFn = null;
+
+  function readClipboardAndPaste(term) {
+    if (
+      window.isSecureContext &&
+      navigator.clipboard &&
+      typeof navigator.clipboard.readText === 'function'
+    ) {
+      navigator.clipboard
+        .readText()
+        .then((text) => {
+          if (text) {
+            pasteToTerminal(term, text);
+            showToast('Pasted to terminal');
+          } else if (openComposePanelFn) {
+            openComposePanelFn(true);
+            showToast('Long-press box to paste');
+          }
+        })
+        .catch(() => {
+          if (openComposePanelFn) {
+            openComposePanelFn(true);
+            showToast('Long-press box to paste');
+          }
+        });
+      return;
+    }
+    if (openComposePanelFn) {
+      openComposePanelFn(true);
+      showToast('Long-press box to paste');
+    }
+  }
+
+  function makeRepeatableKeyButton(label, ariaLabel, title, onFire) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.tabIndex = -1;
+    btn.textContent = label;
+    btn.setAttribute('aria-label', ariaLabel);
+    btn.title = title;
+
+    let delayTimer = 0;
+    let repeatTimer = 0;
+    let didRepeat = false;
+    let startX = 0;
+    let startY = 0;
+
+    function stopRepeat() {
+      clearTimeout(delayTimer);
+      clearInterval(repeatTimer);
+      delayTimer = 0;
+      repeatTimer = 0;
+    }
+
+    btn.addEventListener('pointerdown', (e) => {
+      if (e.isPrimary === false) return;
+      didRepeat = false;
+      startX = e.clientX;
+      startY = e.clientY;
+      stopRepeat();
+      delayTimer = setTimeout(() => {
+        didRepeat = true;
+        onFire();
+        repeatTimer = setInterval(onFire, 75);
+      }, 400);
+    });
+
+    btn.addEventListener('pointermove', (e) => {
+      if (!delayTimer && !repeatTimer) return;
+      if (Math.hypot(e.clientX - startX, e.clientY - startY) > 8) {
+        stopRepeat();
+      }
+    });
+
+    btn.addEventListener('pointerup', stopRepeat);
+    btn.addEventListener('pointercancel', stopRepeat);
+    btn.addEventListener('pointerleave', stopRepeat);
+
+    btn.addEventListener('click', (e) => {
+      stopRepeat();
+      if (didRepeat) {
+        didRepeat = false;
+        e.preventDefault();
+        return;
+      }
+      onFire();
+    });
+
+    return btn;
+  }
+
   function ensureFloatingToolbar(term) {
     toolbarTerm = term || toolbarTerm;
     if (!document.body) return;
@@ -960,21 +1762,20 @@
     const wrap = document.createElement('div');
     wrap.id = 'agy-terminal-toolbar-wrap';
 
-    const isCoarse =
-      typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches;
-    let expanded = window.innerWidth < MOBILE_BREAKPOINT_PX || isCoarse;
+    // Keep top toolbar collapsed by default to maximize small-screen vertical space
+    let expanded = false;
 
     const toolbar = document.createElement('div');
     toolbar.id = 'agy-terminal-toolbar';
     toolbar.setAttribute('role', 'toolbar');
     toolbar.setAttribute('focusgroup', 'toolbar wrap');
-    toolbar.setAttribute('aria-label', 'Terminal controls');
+    toolbar.setAttribute('aria-label', 'Terminal utilities');
     toolbar.hidden = !expanded;
 
     const toggleBtn = makeToolbarButton(
       '↕',
-      'Toggle terminal controls',
-      'Terminal controls',
+      'Toggle terminal tools',
+      'Scroll, zoom & copy/paste tools',
       () => {
         expanded = !expanded;
         toolbar.hidden = !expanded;
@@ -986,6 +1787,15 @@
     toggleBtn.setAttribute('aria-controls', 'agy-terminal-toolbar');
 
     const getTerm = () => toolbarTerm || window.term;
+
+    const clipGroup = makeToolbarGroup('Clipboard', [
+      makeToolbarButton('Copy', 'Copy terminal text', 'Copy selection or open copy sheet', () =>
+        handleCopyAction(getTerm())
+      ),
+      makeToolbarButton('Paste', 'Paste into terminal', 'Paste from clipboard', () =>
+        readClipboardAndPaste(getTerm())
+      ),
+    ]);
 
     const scrollGroup = makeToolbarGroup('Scroll', [
       makeToolbarButton('▲', 'Scroll page up', 'Page up', () => scrollTerminalPage(getTerm(), -1)),
@@ -1004,27 +1814,19 @@
       ),
     ]);
 
-    const keysGroup = makeToolbarGroup('Terminal shortcuts', [
-      makeToolbarButton('Ctrl+O', 'Expand or collapse details (Ctrl+O)', 'Expand details (Ctrl+O)', () =>
-        sendTermInput(getTerm(), '\x0f')
-      ),
-      makeToolbarButton('⇧Tab', 'Switch mode (Shift+Tab)', 'Switch mode (Shift+Tab)', () =>
-        sendTermInput(getTerm(), '\x1b[Z')
-      ),
-      makeToolbarButton('Esc', 'Escape', 'Escape', () => sendTermInput(getTerm(), '\x1b')),
-      makeToolbarButton('↑', 'Up arrow', 'Up', () => sendTermInput(getTerm(), '\x1b[A')),
-      makeToolbarButton('↓', 'Down arrow', 'Down', () => sendTermInput(getTerm(), '\x1b[B')),
-      makeToolbarButton('↵', 'Enter', 'Enter', () => sendTermInput(getTerm(), '\r')),
-      makeToolbarButton('⌨', 'Toggle keyboard', 'Toggle keyboard', () =>
+    const utilGroup = makeToolbarGroup('Keyboard', [
+      makeToolbarButton('⌨', 'Toggle keyboard', 'Show/hide mobile keyboard', () =>
         toggleTerminalKeyboard(getTerm())
       ),
     ]);
 
+    toolbar.appendChild(clipGroup);
+    toolbar.appendChild(makeToolbarSeparator());
     toolbar.appendChild(scrollGroup);
     toolbar.appendChild(makeToolbarSeparator());
     toolbar.appendChild(viewGroup);
     toolbar.appendChild(makeToolbarSeparator());
-    toolbar.appendChild(keysGroup);
+    toolbar.appendChild(utilGroup);
 
     wrap.appendChild(toolbar);
     wrap.appendChild(toggleBtn);
@@ -1039,6 +1841,314 @@
     document.body.appendChild(wrap);
   }
 
+  function ensureMobileBottomBar(term) {
+    toolbarTerm = term || toolbarTerm;
+    if (!document.body) return;
+    if (document.getElementById('agy-mobile-bar-wrap')) return;
+
+    const getTerm = () => toolbarTerm || window.term;
+    const isCoarse =
+      typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches;
+    let barExpanded = window.innerWidth < MOBILE_BREAKPOINT_PX || isCoarse;
+    let composeOpen = false;
+
+    const wrap = document.createElement('div');
+    wrap.id = 'agy-mobile-bar-wrap';
+    wrap.classList.toggle('agy-bar-expanded', barExpanded);
+
+    // 1. Native Compose / Input Drawer (fixes SwiftKey autocorrect, deletion & paste)
+    const composePanel = document.createElement('div');
+    composePanel.id = 'agy-compose-panel';
+    composePanel.hidden = true;
+
+    const composeHeader = document.createElement('div');
+    composeHeader.id = 'agy-compose-header';
+
+    const composeTitle = document.createElement('span');
+    composeTitle.id = 'agy-compose-title';
+    composeTitle.textContent = 'Compose (native keyboard & paste)';
+
+    const composeInput = document.createElement('textarea');
+    composeInput.id = 'agy-compose-input';
+    composeInput.rows = 2;
+    composeInput.placeholder = 'Type with autocorrect, or long-press to paste…';
+    composeInput.setAttribute('autocomplete', 'on');
+    composeInput.setAttribute('autocorrect', 'on');
+    composeInput.setAttribute('autocapitalize', 'sentences');
+    composeInput.setAttribute('spellcheck', 'true');
+
+    function autoSizeCompose() {
+      composeInput.style.height = 'auto';
+      const nextH = Math.min(112, Math.max(44, composeInput.scrollHeight));
+      composeInput.style.height = nextH + 'px';
+    }
+    composeInput.addEventListener('input', autoSizeCompose);
+
+    function setComposeOpen(next, focusBox) {
+      composeOpen = Boolean(next);
+      composePanel.hidden = !composeOpen;
+      composeToggleBtn.classList.toggle('agy-key-active', composeOpen);
+      composeToggleBtn.setAttribute('aria-expanded', String(composeOpen));
+      if (composeOpen) {
+        if (!barExpanded) setBarExpanded(true);
+        autoSizeCompose();
+        if (focusBox !== false) {
+          requestAnimationFrame(() => composeInput.focus());
+        }
+      }
+    }
+    openComposePanelFn = (focusBox) => setComposeOpen(true, focusBox);
+
+    function sendCompose(withEnter) {
+      const t = getTerm();
+      const val = composeInput.value;
+      if (val) {
+        pasteToTerminal(t, val);
+        composeInput.value = '';
+        autoSizeCompose();
+        if (withEnter) {
+          setTimeout(() => sendTermInput(t, '\r'), 60);
+        }
+      } else if (withEnter) {
+        sendTermInput(t, '\r');
+      }
+      setComposeOpen(false);
+      composeInput.blur();
+      if (!withEnter && t && typeof t.focus === 'function') {
+        t.focus();
+      }
+    }
+
+    const composeActions = document.createElement('div');
+    composeActions.id = 'agy-compose-actions';
+
+    const cPasteBtn = makeToolbarButton('Paste', 'Paste into compose box', 'Paste from clipboard', () => {
+      if (
+        window.isSecureContext &&
+        navigator.clipboard &&
+        typeof navigator.clipboard.readText === 'function'
+      ) {
+        navigator.clipboard
+          .readText()
+          .then((txt) => {
+            if (!txt) {
+              composeInput.focus();
+              showToast('Clipboard empty — long-press box');
+              return;
+            }
+            const start = composeInput.selectionStart || 0;
+            const end = composeInput.selectionEnd || 0;
+            composeInput.value =
+              composeInput.value.slice(0, start) + txt + composeInput.value.slice(end);
+            composeInput.selectionStart = composeInput.selectionEnd = start + txt.length;
+            autoSizeCompose();
+            composeInput.focus();
+          })
+          .catch(() => {
+            composeInput.focus();
+            showToast('Long-press box to paste');
+          });
+      } else {
+        composeInput.focus();
+        showToast('Long-press box to paste');
+      }
+    });
+
+    const cClearBtn = makeToolbarButton('Clear', 'Clear draft', 'Clear text', () => {
+      composeInput.value = '';
+      autoSizeCompose();
+      composeInput.focus();
+    });
+
+    const cInsertBtn = makeToolbarButton(
+      'Insert',
+      'Insert text without Enter',
+      'Send to terminal without pressing Enter',
+      () => sendCompose(false)
+    );
+
+    const cSendBtn = makeToolbarButton(
+      'Send ↵',
+      'Send text and press Enter',
+      'Send to terminal and press Enter',
+      () => sendCompose(true)
+    );
+    cSendBtn.classList.add('agy-key-primary');
+
+    const cCloseBtn = makeToolbarButton('✕', 'Close compose drawer', 'Close', () => {
+      setComposeOpen(false);
+      composeInput.blur();
+    });
+
+    composeActions.appendChild(cPasteBtn);
+    composeActions.appendChild(cClearBtn);
+    composeActions.appendChild(cInsertBtn);
+    composeActions.appendChild(cSendBtn);
+    composeActions.appendChild(cCloseBtn);
+
+    composeHeader.appendChild(composeTitle);
+    composeHeader.appendChild(composeActions);
+    composePanel.appendChild(composeHeader);
+    composePanel.appendChild(composeInput);
+
+    composeInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+        e.preventDefault();
+        sendCompose(true);
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        setComposeOpen(false);
+        composeInput.blur();
+      }
+    });
+
+    // 2. Compact Bottom Thumb Key Bar
+    const keybar = document.createElement('div');
+    keybar.id = 'agy-mobile-keybar';
+    keybar.setAttribute('role', 'toolbar');
+    keybar.setAttribute('aria-label', 'Mobile terminal keys');
+
+    const composeToggleBtn = makeToolbarButton(
+      '✎',
+      'Toggle native compose input',
+      'Compose text with native autocorrect & paste',
+      () => setComposeOpen(!composeOpen, true)
+    );
+    composeToggleBtn.id = 'agy-mobile-compose-btn';
+    composeToggleBtn.setAttribute('aria-expanded', 'false');
+    composeToggleBtn.setAttribute('aria-controls', 'agy-compose-panel');
+    composeToggleBtn.hidden = !barExpanded;
+
+    const strip = document.createElement('div');
+    strip.id = 'agy-mobile-keys-strip';
+    strip.hidden = !barExpanded;
+
+    function makeKey(label, ariaLabel, title, onClick, extraClass) {
+      const btn = makeToolbarButton(label, ariaLabel, title, onClick);
+      btn.tabIndex = -1;
+      if (extraClass) btn.classList.add(extraClass);
+      return btn;
+    }
+
+    const escBtn = makeKey('Esc', 'Escape', 'Escape', () => {
+      setCtrlArmed(false);
+      sendTermInput(getTerm(), '\x1b');
+    });
+
+    const ctrlBtn = makeKey('Ctrl', 'Sticky Control modifier', 'Tap then type a key for Ctrl+key', () => {
+      setCtrlArmed(!ctrlArmed);
+      if (ctrlArmed) {
+        showToast('Ctrl armed — tap next key');
+      }
+    });
+    ctrlBtn.setAttribute('aria-pressed', String(ctrlArmed));
+    ctrlBtn.classList.toggle('agy-key-active', ctrlArmed);
+    ctrlButtons.add(ctrlBtn);
+
+    const ctrlCBtn = makeKey(
+      '^C',
+      'Interrupt (Ctrl+C)',
+      'Send Ctrl+C',
+      () => {
+        setCtrlArmed(false);
+        sendTermInput(getTerm(), '\x03');
+      },
+      'agy-key-danger'
+    );
+
+    const tabBtn = makeKey('Tab', 'Tab', 'Tab / Autocomplete', () => sendTermInput(getTerm(), '\t'));
+    const shiftTabBtn = makeKey('⇧Tab', 'Shift+Tab', 'Switch mode (Shift+Tab)', () =>
+      sendTermInput(getTerm(), '\x1b[Z')
+    );
+
+    const leftBtn = makeRepeatableKeyButton('←', 'Left arrow', 'Left (or Ctrl+Left)', () =>
+      sendArrowKey(getTerm(), 'left')
+    );
+    const upBtn = makeRepeatableKeyButton('↑', 'Up arrow', 'Up', () => sendArrowKey(getTerm(), 'up'));
+    const downBtn = makeRepeatableKeyButton('↓', 'Down arrow', 'Down', () =>
+      sendArrowKey(getTerm(), 'down')
+    );
+    const rightBtn = makeRepeatableKeyButton('→', 'Right arrow', 'Right (or Ctrl+Right)', () =>
+      sendArrowKey(getTerm(), 'right')
+    );
+
+    const enterBtn = makeKey('↵', 'Enter', 'Enter', () => sendTermInput(getTerm(), '\r'));
+    const bkspBtn = makeRepeatableKeyButton('⌫', 'Backspace', 'Backspace', () =>
+      sendTermInput(getTerm(), '\x7f')
+    );
+    const homeBtn = makeKey('Home', 'Home', 'Start of line', () => sendNavKey(getTerm(), 'home'));
+    const endBtn = makeKey('End', 'End', 'End of line', () => sendNavKey(getTerm(), 'end'));
+    const ctrlOBtn = makeKey('^O', 'Expand details (Ctrl+O)', 'Expand details (Ctrl+O)', () =>
+      sendTermInput(getTerm(), '\x0f')
+    );
+    const copyQuickBtn = makeKey('Copy', 'Copy terminal text', 'Copy selection or open copy sheet', () =>
+      handleCopyAction(getTerm())
+    );
+    const pasteQuickBtn = makeKey('Paste', 'Paste into terminal', 'Paste from clipboard', () =>
+      readClipboardAndPaste(getTerm())
+    );
+
+    [
+      escBtn,
+      ctrlBtn,
+      ctrlCBtn,
+      tabBtn,
+      shiftTabBtn,
+      leftBtn,
+      upBtn,
+      downBtn,
+      rightBtn,
+      enterBtn,
+      bkspBtn,
+      homeBtn,
+      endBtn,
+      ctrlOBtn,
+      copyQuickBtn,
+      pasteQuickBtn,
+    ].forEach((b) => strip.appendChild(b));
+
+    function setBarExpanded(next) {
+      barExpanded = Boolean(next);
+      wrap.classList.toggle('agy-bar-expanded', barExpanded);
+      strip.hidden = !barExpanded;
+      composeToggleBtn.hidden = !barExpanded;
+      if (!barExpanded && composeOpen) {
+        setComposeOpen(false);
+      }
+      collapseBtn.textContent = barExpanded ? '▾' : '⌨';
+      collapseBtn.setAttribute('aria-expanded', String(barExpanded));
+      collapseBtn.setAttribute(
+        'aria-label',
+        barExpanded ? 'Collapse bottom key bar' : 'Expand bottom key bar'
+      );
+      collapseBtn.title = barExpanded ? 'Hide key bar' : 'Show mobile keys & compose bar';
+    }
+
+    const collapseBtn = makeKey(
+      barExpanded ? '▾' : '⌨',
+      barExpanded ? 'Collapse bottom key bar' : 'Expand bottom key bar',
+      barExpanded ? 'Hide key bar' : 'Show mobile keys & compose bar',
+      () => setBarExpanded(!barExpanded)
+    );
+    collapseBtn.id = 'agy-mobile-bar-toggle';
+    collapseBtn.setAttribute('aria-expanded', String(barExpanded));
+
+    keybar.appendChild(composeToggleBtn);
+    keybar.appendChild(strip);
+    keybar.appendChild(collapseBtn);
+
+    // Keep mobile keyboard open when tapping keybar buttons (except Compose toggle)
+    keybar.addEventListener('mousedown', (e) => {
+      if (e.target && typeof e.target.closest === 'function' && e.target.closest('button')) {
+        e.preventDefault();
+      }
+    });
+
+    wrap.appendChild(composePanel);
+    wrap.appendChild(keybar);
+    document.body.appendChild(wrap);
+  }
+
   // ---------------------------------------------------------------------------
   // 8. Attach to `window.term` (xterm.js instance exposed by ttyd)
   // ---------------------------------------------------------------------------
@@ -1049,10 +2159,14 @@
     attachedTerm = term;
 
     injectHelperStyles();
+    installViewportSync();
     applyInitialFontSize(term);
+    installCtrlAndInputHook(term);
     attachTouchScroll(term);
     attachUrlClickFallback(term);
+    attachLongPressCopy(term);
     ensureFloatingToolbar(term);
+    ensureMobileBottomBar(term);
 
     // 8a. Register OSC 52 handler for tmux / CLI clipboard writes (read requests are ignored)
     if (term.parser && typeof term.parser.registerOscHandler === 'function') {
@@ -1136,9 +2250,12 @@
     if (term) {
       attachToTerm(term);
       injectHelperStyles();
+      installViewportSync();
+      installCtrlAndInputHook(term);
       attachTouchScroll(term);
       attachUrlClickFallback(term);
       ensureFloatingToolbar(term);
+      ensureMobileBottomBar(term);
     }
   }
 
