@@ -36,9 +36,28 @@ echo ""
 
 if [ "${AGY_AUTO_LAUNCH}" = "true" ]; then
     if command -v agy >/dev/null 2>&1; then
+        RESOLVED_MODEL=""
+        if [ -x /usr/local/bin/agy-select-model ]; then
+            RESOLVED_MODEL=$(/usr/local/bin/agy-select-model --sync-settings --print-model 2>/dev/null || true)
+        fi
+
+        AGY_ARGS=()
+        if [ -n "${AGY_DEFAULT_MODE:-}" ] && [ "${AGY_DEFAULT_MODE}" != "default" ]; then
+            AGY_ARGS+=(--mode "${AGY_DEFAULT_MODE}")
+        fi
+        if [ -n "${AGY_DEFAULT_EFFORT:-low}" ] && [ "${AGY_DEFAULT_EFFORT:-low}" != "default" ]; then
+            AGY_ARGS+=(--effort "${AGY_DEFAULT_EFFORT:-low}")
+        fi
+        if [ -n "${RESOLVED_MODEL}" ]; then
+            AGY_ARGS+=(--model "${RESOLVED_MODEL}")
+        fi
+
+        MODEL_LABEL="${RESOLVED_MODEL:-auto (cheapest pending login)}"
+        EFFORT_LABEL="${AGY_DEFAULT_EFFORT:-low}"
+        echo -e "  • \033[1mModel / Effort:\033[0m    \033[32m${MODEL_LABEL}\033[0m (${EFFORT_LABEL})"
         echo -e "\033[1;32mStarting Antigravity CLI (agy)...\033[0m"
         echo ""
-        agy || true
+        agy "${AGY_ARGS[@]}" || true
     else
         echo -e "\033[1;33m⚠️  Antigravity CLI ('agy') binary was not found in PATH.\033[0m"
         echo -e "Run the following command to install it now:"

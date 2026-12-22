@@ -153,6 +153,7 @@ class TestAddonManifests(unittest.TestCase):
         self.assertIn("/usr/local/bin/prepare-ttyd-ui", dockerfile)
         self.assertIn("/usr/local/bin/register-ha-sidebar-icon", dockerfile)
         self.assertIn("/usr/local/bin/agy-entrypoint", dockerfile)
+        self.assertIn("/usr/local/bin/agy-select-model", dockerfile)
         self.assertIn("/usr/local/bin/ha-api", dockerfile)
         self.assertIn("bsdextrautils", dockerfile)
         self.assertIn("WORKDIR /homeassistant", dockerfile)

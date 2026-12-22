@@ -24,6 +24,13 @@
   const TMUX_USER_KEY_PAGE_UP = '\x1b[998~';
   const TMUX_USER_KEY_PAGE_DOWN = '\x1b[997~';
   const TMUX_USER_KEY_BOTTOM = '\x1b[999~';
+  const TMUX_USER_KEY_REFRESH = '\x1b[996~';
+
+  const TMUX_WHEEL_THROTTLE_MS = 40;
+  const TMUX_MAX_TICKS_PER_STEP = 2;
+  const TMUX_MOMENTUM_MAX_VEL = 1.8;
+  const TMUX_MOMENTUM_DECAY = 0.86;
+  const TMUX_MOMENTUM_STOP_VEL = 0.15;
 
   const FONT_SIZE_MIN = 8;
   const FONT_SIZE_MAX = 24;
@@ -36,6 +43,10 @@
 
   let lastOpenedTime = 0;
   let cachedWrappedUrls = [];
+  let lastTmuxWheelTime = 0;
+  let activeCancelMomentum = null;
+  let pendingResizeRafId = 0;
+  let viewportResizeTimer = 0;
 
   // ---------------------------------------------------------------------------
   // 1. Multi-Line Wrapped URL Scanner (on-demand when hovering/clicking links)
@@ -289,12 +300,12 @@
     style.id = 'agy-helper-styles';
     style.textContent = [
       'html, body, #terminal, .xterm { overscroll-behavior: none; }',
+      '.xterm, .xterm-screen { touch-action: none; }',
       '.xterm-viewport {',
       '  --agy-sb-thumb: #8b949e;',
       '  --agy-sb-track: #0f1419;',
       '  scrollbar-color: var(--agy-sb-thumb) var(--agy-sb-track);',
       '  scrollbar-width: thin;',
-      '  -webkit-overflow-scrolling: touch;',
       '}',
       '@supports not (scrollbar-color: auto) {',
       '  .xterm-viewport { scrollbar-width: auto; }',
@@ -333,6 +344,7 @@
       '  overflow-x: auto;',
       '  scrollbar-width: none;',
       '  scroll-snap-type: x proximity;',
+      '  touch-action: pan-x manipulation;',
       '  -webkit-overflow-scrolling: touch;',
       '}',
       '#agy-terminal-toolbar::-webkit-scrollbar { display: none; }',
@@ -489,14 +501,19 @@
   }
 
   function scrollTerminalByLines(term, lines, clientX, clientY) {
-    if (!term || !lines) return;
+    if (!term || !lines) return false;
     if (isTmuxMouseActive(term)) {
+      const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      if (now - lastTmuxWheelTime < TMUX_WHEEL_THROTTLE_MS) {
+        return false;
+      }
+      lastTmuxWheelTime = now;
       const dir = lines < 0 ? -1 : 1;
-      const ticks = Math.min(12, Math.max(1, Math.round(Math.abs(lines) / 3)));
+      const ticks = Math.min(TMUX_MAX_TICKS_PER_STEP, Math.max(1, Math.round(Math.abs(lines) / 3)));
       for (let i = 0; i < ticks; i++) {
         dispatchTermWheel(term, dir, clientX, clientY);
       }
-      return;
+      return true;
     }
     if (
       term.buffer &&
@@ -505,7 +522,27 @@
       typeof term.scrollLines === 'function'
     ) {
       term.scrollLines(lines);
+      return true;
     }
+    return false;
+  }
+
+  function refreshTerminalDisplay(term) {
+    if (!term) return;
+    if (typeof activeCancelMomentum === 'function') {
+      activeCancelMomentum();
+    }
+    if (isTmuxMouseActive(term)) {
+      sendTermInput(term, TMUX_USER_KEY_REFRESH);
+    }
+    const doRefresh = () => {
+      if (typeof term.refresh === 'function') {
+        term.refresh(0, Math.max(0, (term.rows || 24) - 1));
+      }
+    };
+    doRefresh();
+    setTimeout(doRefresh, 80);
+    showToast('Terminal redrawn');
   }
 
   function scrollTerminalPage(term, direction) {
@@ -526,12 +563,22 @@
 
   function scrollTerminalToBottom(term) {
     if (!term) return;
+    if (typeof activeCancelMomentum === 'function') {
+      activeCancelMomentum();
+    }
     if (isTmuxMouseActive(term)) {
       sendTermInput(term, TMUX_USER_KEY_BOTTOM);
-      return;
-    }
-    if (typeof term.scrollToBottom === 'function') {
+    } else if (typeof term.scrollToBottom === 'function') {
       term.scrollToBottom();
+    }
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(() => {
+        if (typeof term.refresh === 'function') {
+          term.refresh(0, Math.max(0, (term.rows || 24) - 1));
+        }
+      });
+    } else if (typeof term.refresh === 'function') {
+      term.refresh(0, Math.max(0, (term.rows || 24) - 1));
     }
   }
 
@@ -601,15 +648,23 @@
       }
       showToast('Font size: ' + clamped + 'px');
     }
-    try {
-      window.dispatchEvent(new Event('resize'));
-    } catch (_) {}
+    if (pendingResizeRafId && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(pendingResizeRafId);
+      pendingResizeRafId = 0;
+    }
+    const triggerResize = () => {
+      pendingResizeRafId = 0;
+      try {
+        window.dispatchEvent(new Event('resize'));
+      } catch (_) {}
+      if (typeof term.refresh === 'function') {
+        term.refresh(0, Math.max(0, (term.rows || 24) - 1));
+      }
+    };
     if (typeof requestAnimationFrame === 'function') {
-      requestAnimationFrame(() => {
-        try {
-          window.dispatchEvent(new Event('resize'));
-        } catch (_) {}
-      });
+      pendingResizeRafId = requestAnimationFrame(triggerResize);
+    } else {
+      triggerResize();
     }
   }
 
@@ -629,15 +684,24 @@
   }
 
   // ---------------------------------------------------------------------------
-  // 5. Mobile Single-Finger Touch Scroll + Momentum + Keyboard Auto-Dismiss
+  // 5. Mobile Single-Finger Touch Scroll + Momentum + Deferred Keyboard Dismiss
   // ---------------------------------------------------------------------------
+  function isVirtualKeyboardOpen() {
+    return Boolean(
+      typeof window !== 'undefined' &&
+        window.visualViewport &&
+        window.innerHeight > 0 &&
+        window.visualViewport.height < window.innerHeight * 0.85
+    );
+  }
+
   function attachTouchScroll(term) {
     if (!term || !term.element || term.element.__agyTouchScrollAttached) return;
     term.element.__agyTouchScrollAttached = true;
 
     let active = false;
     let isScrolling = false;
-    let dismissedKeyboard = false;
+    let wantKeyboardDismiss = false;
     let startX = 0;
     let startY = 0;
     let lastX = 0;
@@ -652,6 +716,32 @@
         cancelAnimationFrame(momentumRafId);
       }
       momentumRafId = 0;
+    }
+    activeCancelMomentum = cancelMomentum;
+
+    if (
+      typeof window !== 'undefined' &&
+      window.visualViewport &&
+      !window.__agyViewportListenerAttached &&
+      typeof window.visualViewport.addEventListener === 'function'
+    ) {
+      window.__agyViewportListenerAttached = true;
+      window.visualViewport.addEventListener(
+        'resize',
+        () => {
+          clearTimeout(viewportResizeTimer);
+          viewportResizeTimer = setTimeout(() => {
+            try {
+              window.dispatchEvent(new Event('resize'));
+            } catch (_) {}
+            const activeTerm = toolbarTerm || window.term;
+            if (activeTerm && typeof activeTerm.refresh === 'function') {
+              activeTerm.refresh(0, Math.max(0, (activeTerm.rows || 24) - 1));
+            }
+          }, 150);
+        },
+        { passive: true }
+      );
     }
 
     term.element.addEventListener(
@@ -668,7 +758,7 @@
         const touch = e.touches[0];
         active = true;
         isScrolling = false;
-        dismissedKeyboard = false;
+        wantKeyboardDismiss = false;
         startX = touch.clientX;
         startY = touch.clientY;
         lastX = touch.clientX;
@@ -716,17 +806,15 @@
 
         accumPx += stepY;
         const step = computeScrollStep(accumPx, getTerminalLineHeight(term), isTmuxMouseActive(term));
-        accumPx -= step.consumedPx;
         if (step.lines !== 0) {
-          scrollTerminalByLines(term, step.lines, touch.clientX, touch.clientY);
+          const dispatched = scrollTerminalByLines(term, step.lines, touch.clientX, touch.clientY);
+          if (dispatched) {
+            accumPx -= step.consumedPx;
+          }
         }
 
-        if (!dismissedKeyboard && totalDy >= KEYBOARD_DISMISS_DRAG_PX) {
-          const activeEl = document.activeElement;
-          if (activeEl && activeEl.classList && activeEl.classList.contains('xterm-helper-textarea')) {
-            activeEl.blur();
-          }
-          dismissedKeyboard = true;
+        if (totalDy >= KEYBOARD_DISMISS_DRAG_PX) {
+          wantKeyboardDismiss = true;
         }
       },
       { passive: false }
@@ -738,13 +826,29 @@
       if (!isScrolling) return;
       isScrolling = false;
 
+      // Defer soft-keyboard dismiss until touchend so Android/iOS SIGWINCH resize never fires mid-scroll
+      if (e.type === 'touchend' && wantKeyboardDismiss && isVirtualKeyboardOpen()) {
+        wantKeyboardDismiss = false;
+        const activeEl = document.activeElement;
+        if (activeEl && activeEl.classList && activeEl.classList.contains('xterm-helper-textarea')) {
+          activeEl.blur();
+        }
+        return;
+      }
+      wantKeyboardDismiss = false;
+
+      const tmuxMode = isTmuxMouseActive(term);
+      const minVel = tmuxMode ? TMUX_MOMENTUM_STOP_VEL : 0.15;
       if (
         e.type === 'touchend' &&
-        Math.abs(velocityPxPerMs) >= 0.15 &&
+        Math.abs(velocityPxPerMs) >= minVel &&
         typeof requestAnimationFrame === 'function'
       ) {
         let prevTs = typeof performance !== 'undefined' ? performance.now() : Date.now();
-        let vel = Math.max(-4, Math.min(4, velocityPxPerMs));
+        const maxVel = tmuxMode ? TMUX_MOMENTUM_MAX_VEL : 4;
+        const decay = tmuxMode ? TMUX_MOMENTUM_DECAY : 0.92;
+        const stopVel = tmuxMode ? TMUX_MOMENTUM_STOP_VEL : 0.08;
+        let vel = Math.max(-maxVel, Math.min(maxVel, velocityPxPerMs));
         const flickX = lastX;
         const flickY = lastY;
 
@@ -752,13 +856,16 @@
           const frameDt = Math.min(32, Math.max(1, ts - prevTs));
           prevTs = ts;
           accumPx += vel * frameDt;
-          const step = computeScrollStep(accumPx, getTerminalLineHeight(term), isTmuxMouseActive(term));
-          accumPx -= step.consumedPx;
+          const activeTmux = isTmuxMouseActive(term);
+          const step = computeScrollStep(accumPx, getTerminalLineHeight(term), activeTmux);
           if (step.lines !== 0) {
-            scrollTerminalByLines(term, step.lines, flickX, flickY);
+            const dispatched = scrollTerminalByLines(term, step.lines, flickX, flickY);
+            if (dispatched) {
+              accumPx -= step.consumedPx;
+            }
           }
-          vel *= Math.pow(0.92, frameDt / 16);
-          if (Math.abs(vel) >= 0.08) {
+          vel *= Math.pow(decay, frameDt / 16);
+          if (Math.abs(vel) >= stopVel) {
             momentumRafId = requestAnimationFrame(stepMomentum);
           } else {
             momentumRafId = 0;
@@ -992,6 +1099,9 @@
       makeToolbarButton('▼', 'Scroll page down', 'Page down', () => scrollTerminalPage(getTerm(), 1)),
       makeToolbarButton('⤓', 'Jump to bottom', 'Jump to live bottom', () =>
         scrollTerminalToBottom(getTerm())
+      ),
+      makeToolbarButton('⟳', 'Redraw terminal', 'Refresh & redraw terminal', () =>
+        refreshTerminalDisplay(getTerm())
       ),
     ]);
 

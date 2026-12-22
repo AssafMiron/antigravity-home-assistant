@@ -1,0 +1,324 @@
+#!/usr/bin/env bash
+# ==============================================================================
+# agy-select-model — Dynamically selects the cheapest available Antigravity CLI
+# (`agy`) model and low effort level, syncing ~/.gemini/antigravity-cli/settings.json
+# so retired/deprecated models never silently fall back to expensive defaults.
+# ==============================================================================
+set -eo pipefail
+
+SYNC_SETTINGS=false
+PRINT_MODEL=false
+
+for arg in "$@"; do
+    case "${arg}" in
+        --sync-settings) SYNC_SETTINGS=true ;;
+        --print-model) PRINT_MODEL=true ;;
+    esac
+done
+
+DEFAULT_MODEL="${AGY_DEFAULT_MODEL:-cheapest}"
+DEFAULT_EFFORT="${AGY_DEFAULT_EFFORT:-low}"
+AGY_BIN="${AGY_BIN:-agy}"
+SETTINGS_FILE="${AGY_SETTINGS_FILE:-/root/.gemini/antigravity-cli/settings.json}"
+MODELS_FILE="${AGY_MODELS_FILE:-}"
+
+RAW_MODELS=""
+if [ -n "${MODELS_FILE}" ]; then
+    if [ -f "${MODELS_FILE}" ]; then
+        RAW_MODELS="$(cat "${MODELS_FILE}")"
+    fi
+elif command -v "${AGY_BIN}" >/dev/null 2>&1; then
+    if command -v timeout >/dev/null 2>&1; then
+        RAW_MODELS="$(timeout 5 "${AGY_BIN}" models </dev/null 2>/dev/null || true)"
+    else
+        RAW_MODELS="$("${AGY_BIN}" models </dev/null 2>/dev/null || true)"
+    fi
+fi
+
+RAW_MODELS="${RAW_MODELS}" \
+DEFAULT_MODEL="${DEFAULT_MODEL}" \
+DEFAULT_EFFORT="${DEFAULT_EFFORT}" \
+SETTINGS_FILE="${SETTINGS_FILE}" \
+SYNC_SETTINGS="${SYNC_SETTINGS}" \
+PRINT_MODEL="${PRINT_MODEL}" \
+python3 - <<'PYEOF'
+import json
+import os
+import pathlib
+import re
+import tempfile
+
+raw_models = os.environ.get("RAW_MODELS", "")
+default_model = os.environ.get("DEFAULT_MODEL", "cheapest").strip() or "cheapest"
+default_effort = os.environ.get("DEFAULT_EFFORT", "low").strip()
+settings_path = pathlib.Path(
+    os.environ.get("SETTINGS_FILE", "/root/.gemini/antigravity-cli/settings.json")
+)
+sync_settings = os.environ.get("SYNC_SETTINGS", "false") == "true"
+print_model = os.environ.get("PRINT_MODEL", "false") == "true"
+
+MODEL_FAMILY_TOKENS = (
+    "gemini",
+    "hydrogen",
+    "helium",
+    "neon",
+    "carbon",
+    "argon",
+    "flash",
+    "pro",
+    "ultra",
+    "lite",
+    "nano",
+    "mini",
+    "micro",
+    "claude",
+    "haiku",
+    "sonnet",
+    "opus",
+    "gpt",
+    "o1",
+    "o3",
+    "o4",
+)
+
+SKIP_TOKENS = (
+    "deprecated",
+    "unavailable",
+    "disabled",
+    "locked",
+    "upgrade",
+    "orchestrator",
+)
+
+LOG_LINE_RE = re.compile(
+    r"^(?:[IWEF]\d{4}\s|ERROR:|WARN:|WARNING:|Failed\b|Usage:|available models\b|model\s+tier\b)",
+    re.IGNORECASE,
+)
+DIVIDER_RE = re.compile(r"^[\s\-=_─━│┃+|]+$")
+HEADER_RE = re.compile(r"^(?:model(?:\s+id|\s+name)?|name|id|slug|available\s+models)$", re.IGNORECASE)
+LEADING_DECOR_RE = re.compile(r"^(?:[\s•*\->✓✔●○◆▪]+|\d+[.)]\s+)+")
+TRAILING_STATUS_RE = re.compile(
+    r"\s*\((?:default|current|active|recommended|selected|free|included|preview)\)\s*$",
+    re.IGNORECASE,
+)
+FAMILY_TOKEN_RE = re.compile(
+    r"(?<![a-z0-9])(?:" + "|".join(re.escape(tok) for tok in MODEL_FAMILY_TOKENS) + r")(?![a-z0-9])",
+    re.IGNORECASE,
+)
+VERSION_RE = re.compile(r"(?:^|[^a-z0-9])(\d+(?:\.\d+)*)(?:[^a-z0-9]|$)")
+EFFORT_SUFFIX_RE = re.compile(r"\((low|medium|high|xhigh|extra|max)\)\s*$", re.IGNORECASE)
+
+
+def extract_candidates_from_json(text: str):
+    stripped = text.strip()
+    if not stripped or stripped[0] not in "[{":
+        return None
+    try:
+        data = json.loads(stripped)
+    except Exception:
+        return None
+
+    items = []
+    if isinstance(data, list):
+        items = data
+    elif isinstance(data, dict):
+        for key in ("models", "items", "data", "available"):
+            if isinstance(data.get(key), list):
+                items = data[key]
+                break
+
+    candidates = []
+    for item in items:
+        if isinstance(item, str):
+            val = item.strip()
+            if val:
+                candidates.append(val)
+        elif isinstance(item, dict):
+            meta_blob = " ".join(
+                str(item.get(k, ""))
+                for k in ("status", "note", "description", "id", "name", "displayName", "slug")
+            ).lower()
+            if item.get("deprecated") or item.get("disabled") or item.get("unavailable"):
+                continue
+            if any(tok in meta_blob for tok in ("deprecated", "unavailable", "disabled", "orchestrator")):
+                continue
+            for key in ("id", "slug", "name", "displayName", "model"):
+                val = item.get(key)
+                if isinstance(val, str) and val.strip():
+                    candidates.append(val.strip())
+                    break
+    return candidates
+
+
+def clean_candidate_line(line: str):
+    s = line.strip()
+    if not s or DIVIDER_RE.match(s) or LOG_LINE_RE.match(s):
+        return None
+    lower_full = s.lower()
+    if any(tok in lower_full for tok in SKIP_TOKENS):
+        return None
+
+    s = LEADING_DECOR_RE.sub("", s).strip()
+    if not s:
+        return None
+
+    # Split multi-space or tab-separated table columns
+    cols = [c.strip() for c in re.split(r"\t+|\s{2,}", s) if c.strip()]
+    if not cols:
+        return None
+
+    chosen = cols[0]
+    if re.fullmatch(r"\d+[.)]?", chosen) and len(cols) > 1:
+        chosen = cols[1]
+
+    # Strip trailing status notes such as "(default)" or "(current)"
+    prev = None
+    while prev != chosen:
+        prev = chosen
+        chosen = TRAILING_STATUS_RE.sub("", chosen).strip()
+
+    if not chosen or HEADER_RE.match(chosen):
+        return None
+    if any(tok in chosen.lower() for tok in SKIP_TOKENS):
+        return None
+    if not FAMILY_TOKEN_RE.search(chosen):
+        return None
+    return chosen
+
+
+def parse_models(text: str):
+    json_models = extract_candidates_from_json(text)
+    if json_models is not None:
+        raw_list = []
+        for entry in json_models:
+            cleaned = clean_candidate_line(entry)
+            if cleaned:
+                raw_list.append(cleaned)
+    else:
+        raw_list = []
+        for line in text.splitlines():
+            cleaned = clean_candidate_line(line)
+            if cleaned:
+                raw_list.append(cleaned)
+
+    seen = set()
+    unique = []
+    for name in raw_list:
+        key = name.lower()
+        if key not in seen:
+            seen.add(key)
+            unique.append(name)
+    return unique
+
+
+def model_cost_rank(name: str):
+    low = name.lower()
+    norm = re.sub(r"[\s_\-]+", " ", low)
+
+    if any(p in norm for p in ("flash lite", "nano", "micro")) or re.search(r"\blite\b", norm):
+        tier = 0
+    elif re.search(r"\bhydrogen\b", norm):
+        tier = 1
+    elif any(re.search(rf"\b{tok}\b", norm) for tok in ("flash", "helium", "mini", "fast", "haiku")):
+        tier = 2
+    elif any(re.search(rf"\b{tok}\b", norm) for tok in ("neon", "sonnet")) or (
+        re.search(r"\bpro\b", norm)
+        and not any(re.search(rf"\b{tok}\b", norm) for tok in ("carbon", "ultra", "opus"))
+    ):
+        tier = 3
+    elif any(re.search(rf"\b{tok}\b", norm) for tok in ("carbon", "ultra", "opus")):
+        tier = 4
+    else:
+        tier = 5
+
+    effort_match = EFFORT_SUFFIX_RE.search(name)
+    if effort_match:
+        eff = effort_match.group(1).lower()
+        effort_rank = {"low": 0, "medium": 2, "high": 3, "xhigh": 4, "extra": 4, "max": 4}.get(eff, 1)
+    else:
+        effort_rank = 1
+
+    # Prefer newer generation version number descending within the same cost tier
+    ver_tuple = (0,)
+    ver_matches = VERSION_RE.findall(low)
+    if ver_matches:
+        try:
+            ver_tuple = tuple(int(p) for p in ver_matches[0].split("."))
+        except ValueError:
+            ver_tuple = (0,)
+    neg_ver = tuple(-v for v in ver_tuple)
+
+    return (tier, effort_rank, neg_ver, low)
+
+
+def resolve_model(available_models, requested_model: str):
+    req_low = requested_model.lower()
+    if req_low == "default":
+        return ""
+
+    cheapest = min(available_models, key=model_cost_rank) if available_models else ""
+
+    if req_low == "cheapest":
+        return cheapest
+
+    # Explicit model requested: verify it still exists when `agy models` returned a list
+    if available_models:
+        for m in available_models:
+            if m.lower() == req_low:
+                return m
+        # Configured pinned model no longer exists -> fall back to cheapest available
+        return cheapest
+
+    return requested_model
+
+
+def load_settings(path: pathlib.Path):
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def write_settings_atomic(path: pathlib.Path, data: dict):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=".settings.", suffix=".tmp", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(data, fh, indent=2)
+            fh.write("\n")
+        os.chmod(tmp_name, 0o600)
+        os.replace(tmp_name, path)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
+available = parse_models(raw_models)
+resolved = resolve_model(available, default_model)
+
+if sync_settings:
+    settings = load_settings(settings_path)
+    changed = False
+
+    if default_effort and default_effort.lower() != "default":
+        if settings.get("effort") != default_effort:
+            settings["effort"] = default_effort
+            changed = True
+
+    if default_model.lower() != "default" and resolved:
+        if settings.get("model") != resolved:
+            settings["model"] = resolved
+            changed = True
+
+    if changed or (not settings_path.exists() and settings):
+        write_settings_atomic(settings_path, settings)
+
+if print_model and resolved:
+    print(resolved)
+PYEOF

@@ -20,6 +20,7 @@ class TestShellScriptsAndHooks(unittest.TestCase):
             ADDON_DIR / "rootfs/etc/services.d/ttyd/finish",
             ADDON_DIR / "rootfs/usr/local/bin/agy-entrypoint",
             ADDON_DIR / "rootfs/usr/local/bin/agy-login-url",
+            ADDON_DIR / "rootfs/usr/local/bin/agy-select-model",
             ADDON_DIR / "rootfs/usr/local/bin/ha-api",
             ADDON_DIR / "rootfs/usr/local/bin/login-url-watcher",
             ADDON_DIR / "rootfs/usr/local/bin/prepare-ttyd-ui",
@@ -545,15 +546,21 @@ class TestShellScriptsAndHooks(unittest.TestCase):
             ttyd_run,
         )
         self.assertNotIn("'JetBrains Mono'", ttyd_run)
-        self.assertIn("-t scrollback=50000", ttyd_run)
+        self.assertIn("-t rendererType=canvas", ttyd_run)
+        self.assertIn("SCROLLBACK_LINES=50000", ttyd_run)
+        self.assertIn("SCROLLBACK_LINES=1000", ttyd_run)
+        self.assertIn('-t "scrollback=${SCROLLBACK_LINES}"', ttyd_run)
         self.assertIn("-t disableResizeOverlay=true", ttyd_run)
         self.assertIn("--index /usr/share/ttyd/index.html", ttyd_run)
         self.assertIn("/usr/local/bin/login-url-watcher", ttyd_run)
 
-        # Verify tmux auto-exiting scrollback, user-keys, and status badge, and no BROWSER / xdg-open
+        # Verify tmux auto-exiting scrollback, user-keys, adaptive status bar, and no BROWSER / xdg-open
         self.assertIn("set -g mouse on", setup_script)
         self.assertNotIn("set -g mouse off", setup_script)
         for expected_tmux_token in (
+            'set -g default-terminal "tmux-256color"',
+            "set -sg escape-time 10",
+            "#{||:#{alternate_on},#{||:#{pane_in_mode},#{mouse_any_flag}}}",
             "copy-mode -e",
             "WheelUpPane",
             "WheelDownPane",
@@ -562,6 +569,10 @@ class TestShellScriptsAndHooks(unittest.TestCase):
             "user-keys[0]",
             "user-keys[1]",
             "user-keys[2]",
+            "user-keys[3]",
+            "User3",
+            "refresh-client",
+            "client_width",
             "pane_in_mode",
         ):
             self.assertIn(expected_tmux_token, setup_script)
@@ -582,15 +593,142 @@ class TestShellScriptsAndHooks(unittest.TestCase):
             check=True,
         ).stdout
         self.assertIn("set -g mouse on", rendered)
+        self.assertIn('set -g default-terminal "tmux-256color"', rendered)
+        self.assertIn("set -sg escape-time 10", rendered)
+        self.assertIn(
+            'bind -n WheelUpPane if-shell -F -t = "#{||:#{alternate_on},#{||:#{pane_in_mode},#{mouse_any_flag}}}" "send-keys -M" "select-pane -t =; copy-mode -e; send-keys -M"',
+            rendered,
+        )
         self.assertIn(r"bind -T copy-mode WheelUpPane select-pane \; send-keys -X -N 3 scroll-up", rendered)
         self.assertIn(r'set -s user-keys[0] "\e[998~"', rendered)
         self.assertIn(r'set -s user-keys[1] "\e[997~"', rendered)
         self.assertIn(r'set -s user-keys[2] "\e[999~"', rendered)
+        self.assertIn(r'set -s user-keys[3] "\e[996~"', rendered)
+        self.assertIn(r"bind -T copy-mode User3 send-keys -X cancel \; refresh-client", rendered)
         self.assertIn(r"set -ag terminal-overrides ',*:Ms=\E]52;%p1%s;%p2%s\007'", rendered)
         self.assertIn(
-            'set -g status-right "#{?pane_in_mode,#[bg=#f0883e fg=#0f1419 bold] SCROLL #[default] ,}/homeassistant | %H:%M "',
+            'set -g status-left "#{?#{<:#{client_width},70}, [AGY] , [Antigravity HA] }"',
             rendered,
         )
+        self.assertIn(
+            'set -g status-right "#{?pane_in_mode,#[bg=#f0883e fg=#0f1419 bold] SCROLL #[default] ,}#{?#{<:#{client_width},70},%H:%M ,/homeassistant | %H:%M }"',
+            rendered,
+        )
+
+    def test_agy_select_model_picks_cheapest_and_heals_retired_models(self):
+        selector = ADDON_DIR / "rootfs/usr/local/bin/agy-select-model"
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_path = pathlib.Path(tmpdir)
+            models_file = tmp_path / "models.txt"
+            settings_file = tmp_path / "settings.json"
+
+            # 1. Picks Gemini 4 Hydrogen over Neon, Carbon, Orchestrator, and deprecated Flash
+            models_file.write_text(
+                "Available models:\n"
+                "  Gemini 4 Carbon (High)      flagship reasoning\n"
+                "  Gemini 4 Neon (High)        default mid tier (default)\n"
+                "  Orchestrator (Neon)         planner + executor\n"
+                "  Gemini 4 Hydrogen           fast everyday model\n"
+                "  Gemini 2.5 Flash Lite       (deprecated)\n",
+                encoding="utf-8",
+            )
+            settings_file.write_text(
+                json.dumps({"colorScheme": "dark", "model": "Gemini 3.8 Flash", "effort": "high"}),
+                encoding="utf-8",
+            )
+
+            env = os.environ.copy()
+            env["AGY_MODELS_FILE"] = str(models_file)
+            env["AGY_SETTINGS_FILE"] = str(settings_file)
+            env["AGY_DEFAULT_MODEL"] = "cheapest"
+            env["AGY_DEFAULT_EFFORT"] = "low"
+
+            res = subprocess.run(
+                [str(selector), "--sync-settings", "--print-model"],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertEqual(res.stdout.strip(), "Gemini 4 Hydrogen")
+            saved = json.loads(settings_file.read_text(encoding="utf-8"))
+            self.assertEqual(saved["model"], "Gemini 4 Hydrogen")
+            self.assertEqual(saved["effort"], "low")
+            self.assertEqual(saved["colorScheme"], "dark")
+
+            # 2. Prefers lite tier over Hydrogen when available (also handles JSON format)
+            models_file.write_text(
+                json.dumps(
+                    [
+                        {"id": "gemini-4-neon", "name": "Gemini 4 Neon"},
+                        {"id": "gemini-4-hydrogen", "name": "Gemini 4 Hydrogen"},
+                        {"id": "gemini-4-flash-lite", "name": "Gemini 4 Flash Lite"},
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            res = subprocess.run(
+                [str(selector), "--sync-settings", "--print-model"],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertEqual(res.stdout.strip(), "gemini-4-flash-lite")
+
+            # 3. Heals retired explicit pinned model back to cheapest available model
+            env_retired = env.copy()
+            env_retired["AGY_DEFAULT_MODEL"] = "gemini-2.0-flash-retired"
+            res = subprocess.run(
+                [str(selector), "--sync-settings", "--print-model"],
+                env=env_retired,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertEqual(res.stdout.strip(), "gemini-4-flash-lite")
+            self.assertEqual(
+                json.loads(settings_file.read_text(encoding="utf-8"))["model"],
+                "gemini-4-flash-lite",
+            )
+
+            # 4. Keeps existing model unchanged when agy models returns empty (unauthenticated), still sets effort
+            models_file.write_text("", encoding="utf-8")
+            settings_file.write_text(json.dumps({"colorScheme": "dark", "effort": "high"}), encoding="utf-8")
+            res = subprocess.run(
+                [str(selector), "--sync-settings", "--print-model"],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertEqual(res.stdout.strip(), "")
+            saved = json.loads(settings_file.read_text(encoding="utf-8"))
+            self.assertNotIn("model", saved)
+            self.assertEqual(saved["effort"], "low")
+            self.assertEqual(saved["colorScheme"], "dark")
+
+            # 5. Respects AGY_DEFAULT_MODEL=default without overwriting settings.json["model"]
+            models_file.write_text("Gemini 4 Hydrogen\nGemini 4 Neon\n", encoding="utf-8")
+            settings_file.write_text(
+                json.dumps({"model": "Gemini 4 Neon", "effort": "high"}),
+                encoding="utf-8",
+            )
+            env_default = env.copy()
+            env_default["AGY_DEFAULT_MODEL"] = "default"
+            env_default["AGY_DEFAULT_EFFORT"] = "default"
+            res = subprocess.run(
+                [str(selector), "--sync-settings", "--print-model"],
+                env=env_default,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertEqual(res.stdout.strip(), "")
+            saved = json.loads(settings_file.read_text(encoding="utf-8"))
+            self.assertEqual(saved["model"], "Gemini 4 Neon")
+            self.assertEqual(saved["effort"], "high")
 
 
 if __name__ == "__main__":
