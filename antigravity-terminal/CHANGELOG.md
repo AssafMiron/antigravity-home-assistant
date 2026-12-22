@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.0.6
+
+- **Android & iPhone (iOS) Scroll Stability Fixes**:
+  - Switched `ttyd` from the default WebGL renderer to `-t rendererType=canvas` to eliminate mobile WebView/WKWebView `DECSTBM` scroll-region repaint glitches, and reduced client `xterm.js` scrollback to `1000` when `use_tmux: true` (while preserving `tmux`'s full `50000`-line server-side history and keeping `50000` for non-`tmux` sessions).
+  - Rate-limited and capped synthetic `tmux` wheel events during mobile touch dragging and momentum flicks (`TMUX_WHEEL_THROTTLE_MS = 40`, max 2 ticks/step) with gentler momentum decay in `tmux` mode.
+  - Deferred soft-keyboard auto-dismiss until `touchend` (with `visualViewport` keyboard detection and a 150ms debounced resize listener) and applied `touch-action: none` on `.xterm, .xterm-screen` so scrolling never triggers mid-drag `SIGWINCH` resize storms or iOS rubber-banding.
+  - Upgraded `tmux` config to `default-terminal "tmux-256color"`, `escape-time 10`, binary-nested `#{||:#{alternate_on},#{||:#{pane_in_mode},#{mouse_any_flag}}}` wheel guards, width-adaptive `status-left`/`status-right` for narrow phone screens, and added a dedicated `User3` redraw binding with a **`⟳` Redraw** button in the floating toolbar (plus automatic `term.refresh()` on `⤓` Jump to Bottom).
+- **Automatic Cheapest-Model Selection (`Low` Effort)**:
+  - Added `default_model` (default: `"cheapest"`) and `default_effort` (default: `"low"`) add-on configuration options.
+  - Added `/usr/local/bin/agy-select-model` to query `agy models`, rank available models by cost tier (Lite/Nano → Hydrogen → Flash/Helium/Mini → Neon/Pro → Carbon/Ultra/Opus), skip `Orchestrator` and deprecated entries, sync `~/.gemini/antigravity-cli/settings.json` atomically, and automatically heal retired/non-existent pinned models back to the cheapest available option.
+
 ## 1.0.5
 
 - **50,000-Line Terminal Scrollback (`tmux` & Direct Sessions)**:

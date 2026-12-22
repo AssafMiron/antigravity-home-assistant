@@ -1,5 +1,5 @@
 name: Antigravity Terminal
-version: "1.0.5"
+version: "1.0.6"
 slug: antigravity_terminal
 description: "Google Antigravity CLI web terminal for Home Assistant — build automations, Lovelace dashboards, and troubleshoot issues directly in HA."
 url: "https://github.com/assafmiron/antigravity-home-assistant"
@@ -28,6 +28,8 @@ options:
   use_tmux: true
   working_directory: "/homeassistant"
   execution_mode: "default"
+  default_model: "cheapest"
+  default_effort: "low"
   enable_safety_hooks: true
   auto_backup_before_edit: true
   gemini_api_key: ""
@@ -37,6 +39,8 @@ schema:
   use_tmux: bool
   working_directory: str
   execution_mode: "list(default|accept-edits|auto|plan)"
+  default_model: str
+  default_effort: "list(low|medium|high|xhigh|default)"
   enable_safety_hooks: bool
   auto_backup_before_edit: bool
   gemini_api_key: "password?"

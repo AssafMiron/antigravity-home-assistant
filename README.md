@@ -85,7 +85,9 @@ Click the button below to add this repository directly to your Home Assistant in
    - Prefix any command with `!` (e.g. `!ha-api quick-call light.toggle light.office`) to run directly in bash without LLM token roundtrips.
 5. **Scrolling & Mobile Controls**:
    - Scroll with your mouse wheel on desktop or swipe with one finger on mobile across up to 50,000 lines of session history (scrolling back to the bottom automatically returns to live input).
-   - Tap the floating **`↕`** toolbar in the top-right corner for **Page Up/Down**, **Jump to Bottom (`⤓`)**, per-device font zoom (**`A−` / `A+`**), and **`Ctrl+O`** to expand collapsed `agy` details on mobile.
+   - Tap the floating **`↕`** toolbar in the top-right corner for **Page Up/Down**, **Jump to Bottom (`⤓`)**, **Redraw (`⟳`)**, per-device font zoom (**`A−` / `A+`**), and **`Ctrl+O`** to expand collapsed `agy` details on mobile.
+6. **Automatic Cheapest Model (`Low` Effort)**:
+   - By default (`default_model: cheapest`, `default_effort: low`), the add-on queries `agy models` on startup and selects the lowest-cost available model at `low` effort, automatically falling back if an older pinned model is retired.
 
 ---
 
@@ -142,6 +144,7 @@ antigravity-home-assistant/
         ├── usr/local/bin/
         │   ├── agy-entrypoint              # Terminal welcome banner, tmux & agy launcher
         │   ├── agy-login-url               # Extracts & unwraps OAuth login URL from tmux
+        │   ├── agy-select-model            # Auto-selects cheapest available agy model & effort
         │   ├── ha-api                      # Live Home Assistant REST API CLI helper
         │   ├── login-url-watcher           # Delivers OAuth login URL as HA notification
         │   ├── prepare-ttyd-ui             # Injects multi-line URL & OSC 52 helper into ttyd UI
