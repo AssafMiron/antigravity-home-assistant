@@ -1,12 +1,31 @@
 # Changelog
 
-## 1.0.6
+## 1.0.7
 
 - **Multiple Persistent Antigravity Sessions**:
   - Added a local Node.js session manager & HTTP/WebSocket reverse proxy (`agy-session-proxy`) on Ingress port `7681` forwarding to `ttyd --url-arg` on `127.0.0.1:7682`, exposing `/api/sessions` for creating, listing, renaming, and closing independent `tmux` sessions with zero extra add-on configuration options.
   - Added a responsive **Session Tab Bar** at the top of the web terminal (`+ New`, switch tabs, double-click or `✎` to rename, `×` to close with an in-DOM confirmation modal compatible with Home Assistant Companion App iframes) that syncs live across desktop and mobile devices.
   - Each browser/device automatically reconnects to its own last-used session (defaulting to `antigravity`) and can switch sessions independently without forcing other tabs or devices to switch.
-  - Enabled `set -g window-size latest` and session name display (`[Antigravity: #S]`) in `tmux`, and updated `agy-login-url` and `login-url-watcher` to scan OAuth login URLs across all active sessions.
+  - Enabled `set -g window-size latest` and width-adaptive session name display (`[Antigravity: #S]` / `[#S]`) in `tmux`, and updated `agy-login-url` and `login-url-watcher` to scan OAuth login URLs across all active sessions.
+- **Full `v1.0.6` Scroll Stability & Cheapest-Model Compatibility**:
+  - Preserved `rendererType=canvas`, `scrollback=1000` (in `tmux` mode) / `50000` (direct mode), throttled mobile wheel events, deferred keyboard dismiss, `visualViewport` resize debounce, `⟳` Redraw button, `tmux-256color`, and `escape-time 10` across every session, and tuned session-bar resize triggering to avoid resize storms or stale canvas frames.
+  - Preserved `agy-select-model` inside `agy-entrypoint` so every newly spawned session automatically inherits the configured `default_model` / `default_effort` policy (`cheapest` / `low` by default).
+- **Security & Robustness Hardening**:
+  - Enforced exact `tmux` target matching (`=name`) in `agy-session-proxy`, `agy-entrypoint`, `agy-login-url`, and `login-url-watcher` to prevent prefix-matching and TOCTOU bugs.
+  - Added a configurable concurrent session cap (`AGY_MAX_SESSIONS`, default `10`) in both `agy-session-proxy` (`429`) and `agy-entrypoint`.
+  - Hardened `agy-session-proxy` with `Content-Type: application/json` enforcement on `POST`/`PATCH` (`415`), `Upgrade: websocket` validation (`400`), upstream request cleanup on client abort, and sanitized `500` error responses (internal details logged to `stderr`).
+  - Piped multi-session pane captures to Python via `stdin` in `agy-login-url` to avoid `ARG_MAX` limits.
+
+## 1.0.6
+
+- **Android & iPhone (iOS) Scroll Stability Fixes**:
+  - Switched `ttyd` from the default WebGL renderer to `-t rendererType=canvas` to eliminate mobile WebView/WKWebView `DECSTBM` scroll-region repaint glitches, and reduced client `xterm.js` scrollback to `1000` when `use_tmux: true` (while preserving `tmux`'s full `50000`-line server-side history and keeping `50000` for non-`tmux` sessions).
+  - Rate-limited and capped synthetic `tmux` wheel events during mobile touch dragging and momentum flicks (`TMUX_WHEEL_THROTTLE_MS = 40`, max 2 ticks/step) with gentler momentum decay in `tmux` mode.
+  - Deferred soft-keyboard auto-dismiss until `touchend` (with `visualViewport` keyboard detection and a 150ms debounced resize listener) and applied `touch-action: none` on `.xterm, .xterm-screen` so scrolling never triggers mid-drag `SIGWINCH` resize storms or iOS rubber-banding.
+  - Upgraded `tmux` config to `default-terminal "tmux-256color"`, `escape-time 10`, binary-nested `#{||:#{alternate_on},#{||:#{pane_in_mode},#{mouse_any_flag}}}` wheel guards, width-adaptive `status-left`/`status-right` for narrow phone screens, and added a dedicated `User3` redraw binding with a **`⟳` Redraw** button in the floating toolbar (plus automatic `term.refresh()` on `⤓` Jump to Bottom).
+- **Automatic Cheapest-Model Selection (`Low` Effort)**:
+  - Added `default_model` (default: `"cheapest"`) and `default_effort` (default: `"low"`) add-on configuration options.
+  - Added `/usr/local/bin/agy-select-model` to query `agy models`, rank available models by cost tier (Lite/Nano → Hydrogen → Flash/Helium/Mini → Neon/Pro → Carbon/Ultra/Opus), skip `Orchestrator` and deprecated entries, sync `~/.gemini/antigravity-cli/settings.json` atomically, and automatically heal retired/non-existent pinned models back to the cheapest available option.
 
 ## 1.0.5
 

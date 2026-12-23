@@ -101,7 +101,11 @@ if cmd == "new-session":
 
 if cmd == "rename-session":
     if len(args) >= 4 and args[1] == "-t":
-        old_name, new_name = args[2], args[3]
+        raw_old, new_name = args[2], args[3]
+        if not raw_old.startswith("="):
+            sys.stderr.write(f"expected exact tmux target (=name), got: {{raw_old}}\\n")
+            sys.exit(2)
+        old_name = raw_old[1:]
         if old_name not in data:
             sys.stderr.write(f"can't find session: {{old_name}}\\n")
             sys.exit(1)
@@ -115,7 +119,11 @@ if cmd == "rename-session":
 
 if cmd == "kill-session":
     if len(args) >= 3 and args[1] == "-t":
-        target = args[2]
+        raw_target = args[2]
+        if not raw_target.startswith("="):
+            sys.stderr.write(f"expected exact tmux target (=name), got: {{raw_target}}\\n")
+            sys.exit(2)
+        target = raw_target[1:]
         if target not in data:
             sys.stderr.write(f"can't find session: {{target}}\\n")
             sys.exit(1)
@@ -361,6 +369,47 @@ class TestSessionProxy(unittest.TestCase):
                     ws.sendall(b"ping-terminal-frame")
                     echoed = ws.recv(4096)
                     self.assertEqual(echoed, b"ECHO:ping-terminal-frame")
+
+                # 9. Non-WebSocket Upgrade request is rejected with 400
+                with socket.create_connection(("127.0.0.1", proxy_port), timeout=5) as bad_ws:
+                    bad_upgrade = (
+                        "GET /ws HTTP/1.1\r\n"
+                        f"Host: 127.0.0.1:{proxy_port}\r\n"
+                        "Upgrade: h2c\r\n"
+                        "Connection: Upgrade\r\n"
+                        "\r\n"
+                    ).encode("utf-8")
+                    bad_ws.sendall(bad_upgrade)
+                    bad_resp = bad_ws.recv(4096).decode("utf-8")
+                    self.assertIn("400 Bad Request", bad_resp)
+
+                # 10. Non-JSON Content-Type on POST / PATCH is rejected with 415
+                conn = http.client.HTTPConnection("127.0.0.1", proxy_port, timeout=5)
+                conn.request("POST", "/api/sessions", body="name=csrf", headers={"Content-Type": "text/plain"})
+                resp = conn.getresponse()
+                resp.read()
+                conn.close()
+                self.assertEqual(resp.status, 415)
+
+                conn = http.client.HTTPConnection("127.0.0.1", proxy_port, timeout=5)
+                conn.request(
+                    "PATCH",
+                    "/api/sessions/dashboards",
+                    body='{"newName":"renamed"}',
+                    headers={"Content-Type": "application/x-www-form-urlencoded"},
+                )
+                resp = conn.getresponse()
+                resp.read()
+                conn.close()
+                self.assertEqual(resp.status, 415)
+
+                # 11. Exact '=' tmux target prevents prefix-matching sibling session names (dev vs dev-prod)
+                status, _ = http_json(proxy_port, "POST", "/api/sessions", {"name": "dev-prod"})
+                self.assertEqual(status, 201)
+                status, _ = http_json(proxy_port, "DELETE", "/api/sessions/dev")
+                self.assertEqual(status, 404)
+                status, listed_after = http_json(proxy_port, "GET", "/api/sessions")
+                self.assertIn("dev-prod", [s["name"] for s in listed_after["sessions"]])
         finally:
             if proc is not None:
                 proc.terminate()
@@ -373,6 +422,49 @@ class TestSessionProxy(unittest.TestCase):
                 if proc.stderr:
                     proc.stderr.close()
             upstream.stop()
+
+    def test_max_sessions_cap_enforced(self):
+        proc = None
+        try:
+            with tempfile.TemporaryDirectory() as tmpdir:
+                tmp_path = pathlib.Path(tmpdir)
+                mock_tmux = tmp_path / "tmux"
+                state_file = tmp_path / "tmux_state.json"
+                create_mock_tmux(mock_tmux, state_file)
+
+                proc, proxy_port = self._start_proxy(
+                    {
+                        "AGY_TTYD_HOST": "127.0.0.1",
+                        "AGY_TTYD_PORT": str(get_free_port()),
+                        "AGY_USE_TMUX": "true",
+                        "AGY_TMUX_BIN": str(mock_tmux),
+                        "AGY_WORK_DIR": str(tmp_path),
+                        "AGY_MAX_SESSIONS": "2",
+                    }
+                )
+
+                status, data = http_json(proxy_port, "GET", "/api/sessions")
+                self.assertEqual(status, 200)
+                self.assertEqual(data["maxSessions"], 2)
+
+                status, _ = http_json(proxy_port, "POST", "/api/sessions", {})
+                self.assertEqual(status, 201)
+                status, _ = http_json(proxy_port, "POST", "/api/sessions", {})
+                self.assertEqual(status, 201)
+                status, err_data = http_json(proxy_port, "POST", "/api/sessions", {})
+                self.assertEqual(status, 429)
+                self.assertIn("Maximum number of concurrent sessions (2)", err_data.get("error", ""))
+        finally:
+            if proc is not None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                if proc.stdout:
+                    proc.stdout.close()
+                if proc.stderr:
+                    proc.stderr.close()
 
     def test_proxy_when_tmux_disabled(self):
         proc = None

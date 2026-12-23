@@ -81,6 +81,8 @@ fi
 GEMINI_API_KEY_VAL=$(bashio::config 'gemini_api_key')
 AUTO_BACKUP_VAL=$(bashio::config 'auto_backup_before_edit')
 EXEC_MODE_VAL=$(bashio::config 'execution_mode')
+DEFAULT_MODEL_VAL=$(bashio::config 'default_model')
+DEFAULT_EFFORT_VAL=$(bashio::config 'default_effort')
 WORK_DIR_VAL=$(bashio::config 'working_directory')
 AUTO_LAUNCH_VAL=$(bashio::config 'auto_launch_agy')
 USE_TMUX_VAL=$(bashio::config 'use_tmux')
@@ -103,6 +105,8 @@ export SUPERVISOR_TOKEN="${SUPERVISOR_TOKEN:-}"
 export HASSIO_TOKEN="${SUPERVISOR_TOKEN:-}"
 export HA_AUTO_BACKUP="${AUTO_BACKUP_VAL}"
 export AGY_DEFAULT_MODE="${EXEC_MODE_VAL}"
+export AGY_DEFAULT_MODEL="${DEFAULT_MODEL_VAL}"
+export AGY_DEFAULT_EFFORT="${DEFAULT_EFFORT_VAL}"
 export AGY_WORK_DIR="${WORK_DIR_VAL}"
 export AGY_AUTO_LAUNCH="${AUTO_LAUNCH_VAL}"
 export AGY_USE_TMUX="${USE_TMUX_VAL}"
@@ -117,6 +121,12 @@ fi
 
 chmod +x /etc/profile.d/antigravity-ha.sh
 
+# Best-effort sync of default model & effort into agy settings.json (non-blocking if not logged in yet)
+if [ -x /usr/local/bin/agy-select-model ]; then
+    AGY_DEFAULT_MODEL="${DEFAULT_MODEL_VAL}" AGY_DEFAULT_EFFORT="${DEFAULT_EFFORT_VAL}" \
+        /usr/local/bin/agy-select-model --sync-settings >/dev/null 2>&1 || true
+fi
+
 # Configure tmux for persistent sessions, 50,000-line auto-exiting scrollback, and OSC 52 clipboard
 cat <<EOF > /root/.tmux.conf
 set -g mouse on
@@ -126,11 +136,12 @@ set -as terminal-features ',*:clipboard'
 set -ag terminal-overrides ',*:Ms=\E]52;%p1%s;%p2%s\007'
 set -g history-limit 50000
 set -g window-size latest
-set -g default-terminal "screen-256color"
+set -g default-terminal "tmux-256color"
+set -sg escape-time 10
 
 # Auto-exiting scroll/copy mode via mouse wheel or mobile touch gestures (3 lines/tick)
-bind -n WheelUpPane if-shell -F -t = "#{mouse_any_flag}" "send-keys -M" "if-shell -F -t = '#{pane_in_mode}' 'send-keys -M' 'select-pane -t =; copy-mode -e; send-keys -M'"
-bind -n WheelDownPane if-shell -F -t = "#{mouse_any_flag}" "send-keys -M" "if-shell -F -t = '#{pane_in_mode}' 'send-keys -M' ''"
+bind -n WheelUpPane if-shell -F -t = "#{||:#{alternate_on},#{||:#{pane_in_mode},#{mouse_any_flag}}}" "send-keys -M" "select-pane -t =; copy-mode -e; send-keys -M"
+bind -n WheelDownPane if-shell -F -t = "#{||:#{alternate_on},#{||:#{pane_in_mode},#{mouse_any_flag}}}" "send-keys -M" ""
 bind -T copy-mode WheelUpPane select-pane \; send-keys -X -N 3 scroll-up
 bind -T copy-mode WheelDownPane select-pane \; send-keys -X -N 3 scroll-down
 bind -T copy-mode-vi WheelUpPane select-pane \; send-keys -X -N 3 scroll-up
@@ -138,25 +149,30 @@ bind -T copy-mode-vi WheelDownPane select-pane \; send-keys -X -N 3 scroll-down
 bind -T copy-mode MouseDragEnd1Pane send-keys -X copy-pipe-and-cancel
 bind -T copy-mode-vi MouseDragEnd1Pane send-keys -X copy-pipe-and-cancel
 
-# Dedicated user-keys for web toolbar paging & bottom jump without leaking keys into TUI apps
+# Dedicated user-keys for web toolbar paging, bottom jump & full redraw without leaking keys into TUI apps
 set -s user-keys[0] "\e[998~"
 set -s user-keys[1] "\e[997~"
 set -s user-keys[2] "\e[999~"
+set -s user-keys[3] "\e[996~"
 bind -n User0 copy-mode -eu
 bind -n User1 if-shell -F "#{pane_in_mode}" "send-keys -X page-down" ""
 bind -n User2 if-shell -F "#{pane_in_mode}" "send-keys -X cancel" ""
+bind -n User3 if-shell -F "#{pane_in_mode}" "send-keys -X cancel \; refresh-client" "refresh-client"
 bind -T copy-mode User0 send-keys -X page-up
 bind -T copy-mode User1 send-keys -X page-down
 bind -T copy-mode User2 send-keys -X cancel
+bind -T copy-mode User3 send-keys -X cancel \; refresh-client
 bind -T copy-mode-vi User0 send-keys -X page-up
 bind -T copy-mode-vi User1 send-keys -X page-down
 bind -T copy-mode-vi User2 send-keys -X cancel
+bind -T copy-mode-vi User3 send-keys -X cancel \; refresh-client
 
 set -g status-bg "#1a73e8"
 set -g status-fg "#ffffff"
-set -g status-left " [Antigravity: #S] "
+set -g status-left "#{?#{<:#{client_width},70}, [#{=14:session_name}] , [Antigravity: #S] }"
 set -g status-left-length 36
-set -g status-right "#{?pane_in_mode,#[bg=#f0883e fg=#0f1419 bold] SCROLL #[default] ,}${WORK_DIR_VAL} | %H:%M "
+set -g status-right-length 45
+set -g status-right "#{?pane_in_mode,#[bg=#f0883e fg=#0f1419 bold] SCROLL #[default] ,}#{?#{<:#{client_width},70},%H:%M ,${WORK_DIR_VAL} | %H:%M }"
 EOF
 
 bashio::log.info "Antigravity Terminal initialization complete."

@@ -40,6 +40,8 @@ function clampInt(val, min, max) {
   return Math.min(max, Math.max(min, num));
 }
 
+const MAX_SESSIONS = clampInt(process.env.AGY_MAX_SESSIONS, 1, 50) || 10;
+
 function runTmux(args) {
   return new Promise((resolve, reject) => {
     execFile(
@@ -144,8 +146,32 @@ function sendJson(res, statusCode, payload) {
   res.end(body);
 }
 
+function hasJsonContentType(req) {
+  const ct = req.headers && req.headers['content-type'];
+  if (typeof ct !== 'string' || ct.trim() === '') {
+    return false;
+  }
+  return /^application\/json(?:\s*;|$)/i.test(ct.trim());
+}
+
+function hasInvalidJsonContentType(req) {
+  const ct = req.headers && req.headers['content-type'];
+  if (ct === undefined || ct === null || String(ct).trim() === '') {
+    return false;
+  }
+  return !hasJsonContentType(req);
+}
+
 function readJsonBody(req) {
   return new Promise((resolve, reject) => {
+    if (hasInvalidJsonContentType(req)) {
+      const err = new Error('Content-Type must be application/json.');
+      err.statusCode = 415;
+      reject(err);
+      req.resume();
+      return;
+    }
+
     const chunks = [];
     let total = 0;
     req.on('data', (chunk) => {
@@ -167,6 +193,12 @@ function readJsonBody(req) {
       const raw = Buffer.concat(chunks).toString('utf8').trim();
       if (!raw) {
         resolve({});
+        return;
+      }
+      if (!hasJsonContentType(req)) {
+        const err = new Error('Content-Type must be application/json.');
+        err.statusCode = 415;
+        reject(err);
         return;
       }
       try {
@@ -201,11 +233,13 @@ async function handleApiRequest(req, res, pathname) {
       const sessions = await listSessions();
       sendJson(res, 200, {
         tmuxEnabled: USE_TMUX,
+        maxSessions: MAX_SESSIONS,
         defaultSession: pickDefaultSession(sessions),
         sessions,
       });
     } catch (err) {
-      sendJson(res, 500, { error: 'Failed to list sessions', detail: err.message });
+      process.stderr.write(`[agy-session-proxy] Failed to list sessions: ${err.message}\n`);
+      sendJson(res, 500, { error: 'Failed to list sessions' });
     }
     return;
   }
@@ -243,6 +277,13 @@ async function handleApiRequest(req, res, pathname) {
         targetName = generateNextSessionName(existing);
       }
 
+      if (existing.length >= MAX_SESSIONS) {
+        sendJson(res, 429, {
+          error: `Maximum number of concurrent sessions (${MAX_SESSIONS}) reached. Close an existing session first.`,
+        });
+        return;
+      }
+
       const tmuxArgs = ['new-session', '-d', '-s', targetName];
       const cols = clampInt(body.cols, 20, 500);
       const rows = clampInt(body.rows, 10, 200);
@@ -262,7 +303,8 @@ async function handleApiRequest(req, res, pathname) {
         sessions: updated,
       });
     } catch (err) {
-      sendJson(res, 500, { error: 'Failed to create session', detail: err.message });
+      process.stderr.write(`[agy-session-proxy] Failed to create session: ${err.message}\n`);
+      sendJson(res, 500, { error: 'Failed to create session' });
     }
     return;
   }
@@ -319,7 +361,7 @@ async function handleApiRequest(req, res, pathname) {
           return;
         }
 
-        await runTmux(['rename-session', '-t', rawTarget, candidate]);
+        await runTmux(['rename-session', '-t', `=${rawTarget}`, candidate]);
         const updated = await listSessions();
         sendJson(res, 200, {
           oldName: rawTarget,
@@ -327,7 +369,8 @@ async function handleApiRequest(req, res, pathname) {
           sessions: updated,
         });
       } catch (err) {
-        sendJson(res, 500, { error: 'Failed to rename session', detail: err.message });
+        process.stderr.write(`[agy-session-proxy] Failed to rename session: ${err.message}\n`);
+        sendJson(res, 500, { error: 'Failed to rename session' });
       }
       return;
     }
@@ -340,7 +383,7 @@ async function handleApiRequest(req, res, pathname) {
           return;
         }
 
-        await runTmux(['kill-session', '-t', rawTarget]);
+        await runTmux(['kill-session', '-t', `=${rawTarget}`]);
         const updated = await listSessions();
         sendJson(res, 200, {
           deleted: rawTarget,
@@ -349,7 +392,8 @@ async function handleApiRequest(req, res, pathname) {
           sessions: updated,
         });
       } catch (err) {
-        sendJson(res, 500, { error: 'Failed to close session', detail: err.message });
+        process.stderr.write(`[agy-session-proxy] Failed to close session: ${err.message}\n`);
+        sendJson(res, 500, { error: 'Failed to close session' });
       }
       return;
     }
@@ -392,6 +436,16 @@ function proxyHttpRequest(req, res) {
     }
   });
 
+  req.on('aborted', () => {
+    proxyReq.destroy();
+  });
+
+  res.on('close', () => {
+    if (!res.writableEnded) {
+      proxyReq.destroy();
+    }
+  });
+
   req.pipe(proxyReq);
 }
 
@@ -417,6 +471,15 @@ function createServer() {
   server.keepAliveTimeout = 65000;
 
   server.on('upgrade', (req, clientSocket, head) => {
+    const upgradeHeader = String((req.headers && req.headers.upgrade) || '').toLowerCase();
+    if (upgradeHeader !== 'websocket') {
+      try {
+        clientSocket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n');
+      } catch (_) {}
+      clientSocket.destroy();
+      return;
+    }
+
     clientSocket.setNoDelay(true);
     clientSocket.setTimeout(0);
 

@@ -19,6 +19,10 @@ TMUX_BIN="${AGY_TMUX_BIN:-tmux}"
 ENTRYPOINT_BIN="${AGY_ENTRYPOINT_BIN:-/usr/local/bin/agy-entrypoint}"
 DEFAULT_SESSION="antigravity"
 REQUESTED_SESSION="${1:-}"
+MAX_SESSIONS="${AGY_MAX_SESSIONS:-10}"
+if ! [[ "${MAX_SESSIONS}" =~ ^[0-9]+$ ]] || [ "${MAX_SESSIONS}" -lt 1 ]; then
+    MAX_SESSIONS=10
+fi
 
 is_valid_session_name() {
     local name="$1"
@@ -26,18 +30,32 @@ is_valid_session_name() {
 }
 
 resolve_target_session() {
+    local existing_sessions=""
+    existing_sessions="$("${TMUX_BIN}" list-sessions -F '#{session_name}' 2>/dev/null || true)"
+
     if [ -n "${REQUESTED_SESSION}" ] && is_valid_session_name "${REQUESTED_SESSION}"; then
-        printf '%s' "${REQUESTED_SESSION}"
-        return 0
+        if "${TMUX_BIN}" has-session -t "=${REQUESTED_SESSION}" 2>/dev/null; then
+            printf '%s' "${REQUESTED_SESSION}"
+            return 0
+        fi
+
+        local session_count=0
+        if [ -n "${existing_sessions}" ]; then
+            session_count="$(printf '%s\n' "${existing_sessions}" | grep -c . || true)"
+        fi
+        if [ "${session_count}" -lt "${MAX_SESSIONS}" ]; then
+            printf '%s' "${REQUESTED_SESSION}"
+            return 0
+        fi
     fi
 
-    if "${TMUX_BIN}" has-session -t "${DEFAULT_SESSION}" 2>/dev/null; then
+    if "${TMUX_BIN}" has-session -t "=${DEFAULT_SESSION}" 2>/dev/null; then
         printf '%s' "${DEFAULT_SESSION}"
         return 0
     fi
 
     local first_existing
-    first_existing="$("${TMUX_BIN}" list-sessions -F '#{session_name}' 2>/dev/null | head -n 1 || true)"
+    first_existing="$(printf '%s\n' "${existing_sessions}" | head -n 1 || true)"
     if [ -n "${first_existing}" ] && is_valid_session_name "${first_existing}"; then
         printf '%s' "${first_existing}"
         return 0
@@ -78,9 +96,29 @@ echo ""
 
 if [ "${AGY_AUTO_LAUNCH:-}" = "true" ]; then
     if command -v agy >/dev/null 2>&1; then
+        SELECT_MODEL_BIN="${AGY_SELECT_MODEL_BIN:-/usr/local/bin/agy-select-model}"
+        RESOLVED_MODEL=""
+        if [ -x "${SELECT_MODEL_BIN}" ]; then
+            RESOLVED_MODEL=$("${SELECT_MODEL_BIN}" --sync-settings --print-model 2>/dev/null || true)
+        fi
+
+        AGY_ARGS=()
+        if [ -n "${AGY_DEFAULT_MODE:-}" ] && [ "${AGY_DEFAULT_MODE}" != "default" ]; then
+            AGY_ARGS+=(--mode "${AGY_DEFAULT_MODE}")
+        fi
+        if [ -n "${AGY_DEFAULT_EFFORT:-low}" ] && [ "${AGY_DEFAULT_EFFORT:-low}" != "default" ]; then
+            AGY_ARGS+=(--effort "${AGY_DEFAULT_EFFORT:-low}")
+        fi
+        if [ -n "${RESOLVED_MODEL}" ]; then
+            AGY_ARGS+=(--model "${RESOLVED_MODEL}")
+        fi
+
+        MODEL_LABEL="${RESOLVED_MODEL:-auto (cheapest pending login)}"
+        EFFORT_LABEL="${AGY_DEFAULT_EFFORT:-low}"
+        echo -e "  • \033[1mModel / Effort:\033[0m    \033[32m${MODEL_LABEL}\033[0m (${EFFORT_LABEL})"
         echo -e "\033[1;32mStarting Antigravity CLI (agy)...\033[0m"
         echo ""
-        agy || true
+        agy "${AGY_ARGS[@]}" || true
     else
         echo -e "\033[1;33m⚠️  Antigravity CLI ('agy') binary was not found in PATH.\033[0m"
         echo -e "Run the following command to install it now:"

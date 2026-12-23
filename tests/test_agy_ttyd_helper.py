@@ -208,14 +208,21 @@ class TestAgyTtydHelper(unittest.TestCase):
             "setTermFontSize",
             "adjustFontSize",
             "ensureFloatingToolbar",
+            "TMUX_WHEEL_THROTTLE_MS",
+            "TMUX_MAX_TICKS_PER_STEP",
+            "refreshTerminalDisplay",
+            "isVirtualKeyboardOpen",
             "'role', 'toolbar'",
             "'focusgroup', 'toolbar wrap'",
             "scrollbar-color",
             "overscroll-behavior",
+            "touch-action: none",
+            "visualViewport",
             "safe-area-inset",
             "\\x1b[998~",
             "\\x1b[997~",
             "\\x1b[999~",
+            "\\x1b[996~",
             "\\x0f",
         ]
         for token in required_tokens:
@@ -286,6 +293,50 @@ class TestAgyTtydHelper(unittest.TestCase):
         self.assertEqual(clamp_font_size(12.6), 13)
         self.assertEqual(default_font_size(390), 11)
         self.assertEqual(default_font_size(1280), 14)
+
+    def test_tmux_wheel_throttling_and_no_mid_drag_blur(self):
+        # Verify tmux wheel tick cap is 2 and throttle constant is >= 30ms
+        m_cap = re.search(r"const TMUX_MAX_TICKS_PER_STEP = (\d+);", self.js_source)
+        m_thr = re.search(r"const TMUX_WHEEL_THROTTLE_MS = (\d+);", self.js_source)
+        self.assertIsNotNone(m_cap)
+        self.assertIsNotNone(m_thr)
+        max_ticks = int(m_cap.group(1))
+        throttle_ms = int(m_thr.group(1))
+        self.assertLessEqual(max_ticks, 2)
+        self.assertGreaterEqual(throttle_ms, 30)
+
+        # Simulate throttled tick dispatching matching scrollTerminalByLines()
+        last_time = -throttle_ms
+
+        def dispatch_tmux_scroll(lines, now_ms):
+            nonlocal last_time
+            if not lines or (now_ms - last_time < throttle_ms):
+                return 0
+            last_time = now_ms
+            return min(max_ticks, max(1, round(abs(lines) / 3)))
+
+        self.assertEqual(dispatch_tmux_scroll(-30, 0), max_ticks)
+        self.assertEqual(dispatch_tmux_scroll(-30, throttle_ms - 1), 0)
+        self.assertEqual(dispatch_tmux_scroll(-3, throttle_ms), 1)
+
+        # Verify soft-keyboard blur() is deferred out of the touchmove handler
+        touchmove_match = re.search(
+            r"term\.element\.addEventListener\(\s*'touchmove',(.+?)\n\s*\}\s*,\s*\{\s*passive:\s*false\s*\}",
+            self.js_source,
+            re.DOTALL,
+        )
+        self.assertIsNotNone(touchmove_match)
+        self.assertNotIn(".blur()", touchmove_match.group(1))
+        self.assertIn("wantKeyboardDismiss = true", touchmove_match.group(1))
+
+        finishtouch_match = re.search(
+            r"function finishTouch\(e\)\s*\{(.+?)\n\s*term\.element\.addEventListener\('touchend'",
+            self.js_source,
+            re.DOTALL,
+        )
+        self.assertIsNotNone(finishtouch_match)
+        self.assertIn("activeEl.blur()", finishtouch_match.group(1))
+        self.assertIn("isVirtualKeyboardOpen()", finishtouch_match.group(1))
 
     def test_url_click_hit_testing_single_and_multiline(self):
         def clean_row(s):

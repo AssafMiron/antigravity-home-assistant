@@ -96,6 +96,7 @@ RUN chmod +x \
     /etc/services.d/ttyd/finish \
     /usr/local/bin/agy-entrypoint \
     /usr/local/bin/agy-login-url \
+    /usr/local/bin/agy-select-model \
     /usr/local/bin/agy-session-proxy \
     /usr/local/bin/ha-api \
     /usr/local/bin/login-url-watcher \

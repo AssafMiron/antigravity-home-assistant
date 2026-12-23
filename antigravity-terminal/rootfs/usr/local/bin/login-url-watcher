@@ -23,7 +23,7 @@ has_active_session() {
         return 0
     fi
     if [ -n "${EXPLICIT_TMUX_SESSION}" ]; then
-        "${TMUX_BIN}" has-session -t "${EXPLICIT_TMUX_SESSION}" 2>/dev/null
+        "${TMUX_BIN}" has-session -t "=${EXPLICIT_TMUX_SESSION}" 2>/dev/null
         return $?
     fi
     "${TMUX_BIN}" list-sessions >/dev/null 2>&1

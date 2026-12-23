@@ -41,6 +41,11 @@ if [ -s /usr/share/ttyd/index.html ]; then
     INDEX_ARGS=(--index /usr/share/ttyd/index.html)
 fi
 
+SCROLLBACK_LINES=50000
+if [ "${AGY_USE_TMUX:-true}" = "true" ]; then
+    SCROLLBACK_LINES=1000
+fi
+
 exec ttyd \
     --port 7682 \
     --interface 127.0.0.1 \
@@ -50,7 +55,8 @@ exec ttyd \
     "${INDEX_ARGS[@]}" \
     -t fontSize=14 \
     -t fontFamily="Menlo, Monaco, Consolas, Liberation Mono, Courier New, monospace" \
-    -t scrollback=50000 \
+    -t rendererType=canvas \
+    -t "scrollback=${SCROLLBACK_LINES}" \
     -t disableLeaveAlert=true \
     -t disableResizeOverlay=true \
     -t macOptionClickForcesSelection=true \

@@ -23,9 +23,9 @@ EXPLICIT_TMUX_SESSION="${AGY_TMUX_SESSION:-}"
 capture_single_session() {
     local sess="$1"
     if [ "${PRINT_ONLY}" = "true" ]; then
-        "${TMUX_BIN}" capture-pane -p -J -t "${sess}" 2>/dev/null || true
+        "${TMUX_BIN}" capture-pane -p -J -t "=${sess}" 2>/dev/null || true
     else
-        "${TMUX_BIN}" capture-pane -p -J -t "${sess}" -S -500 2>/dev/null || true
+        "${TMUX_BIN}" capture-pane -p -J -t "=${sess}" -S -500 2>/dev/null || true
     fi
 }
 
@@ -54,20 +54,17 @@ capture_pane_text() {
     done <<< "${sessions}"
 }
 
-PANE_TEXT="$(capture_pane_text)"
-
-URL="$(PANE_DATA="${PANE_TEXT}" python3 - <<'PYEOF'
-import os
+URL="$(capture_pane_text | python3 -c '
 import re
 import sys
 
-pane_data = os.environ.get("PANE_DATA", "")
+pane_data = sys.stdin.read()
 if not pane_data:
     sys.exit(0)
 
 BORDER_CHARS = " \t\r\n│┃║|╭╮╯╰┌┐└┘├┤┬┴┼─━"
-URL_START_RE = re.compile(r"https?://[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%]+", re.IGNORECASE)
-URL_CONT_RE = re.compile(r"^[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%]+$")
+URL_START_RE = re.compile(r"https?://[A-Za-z0-9\-._~:/?#\[\]@!$&'\''()*+,;=%]+", re.IGNORECASE)
+URL_CONT_RE = re.compile(r"^[A-Za-z0-9\-._~:/?#\[\]@!$&'\''()*+,;=%]+$")
 OAUTH_RE = re.compile(
     r"(accounts\.google\.com/o/oauth2|antigravity\.google/oauth|/oauth2?/|client_id=|code_challenge=)",
     re.IGNORECASE,
@@ -117,8 +114,7 @@ while i < n:
 
 if found_oauth_url:
     print(found_oauth_url)
-PYEOF
-)"
+')"
 
 if [ -z "${URL}" ]; then
     if [ "${PRINT_ONLY}" = "false" ]; then
