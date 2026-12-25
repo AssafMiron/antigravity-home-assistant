@@ -31,6 +31,7 @@ class TestShellScriptsAndHooks(unittest.TestCase):
             ADDON_DIR / "harness/hooks/pre_edit_backup.sh",
             ADDON_DIR / "harness/hooks/post_edit_check.sh",
             ADDON_DIR / "harness/skills/ha-diagnostics/scripts/ha_health_report.sh",
+            ADDON_DIR / "harness/skills/ha-diagnostics/scripts/ha_offline_summary.sh",
         ]
         for script in scripts:
             self.assertTrue(script.is_file(), f"Missing script: {script}")
@@ -320,6 +321,78 @@ class TestShellScriptsAndHooks(unittest.TestCase):
             # error-log
             res = subprocess.run([str(ha_api), "error-log"], env=env, capture_output=True, text=True, check=True)
             self.assertIn("ERROR", res.stdout)
+
+            # logs falls back to `ha core logs` journal when /error_log is empty (HAOS 2026.12+)
+            mock_curl_empty_log = bin_dir / "curl"
+            mock_curl_empty_log.write_text(
+                '#!/usr/bin/env bash\n'
+                'LAST="${!#}"\n'
+                'case "$LAST" in\n'
+                '  */error_log) echo "" ;;\n'
+                '  */services/homeassistant/reload_config_entry)\n'
+                '    if echo "$*" | grep -q "entry-fail"; then\n'
+                '      printf \'{"message":"boom"}\\n500\'\n'
+                '    else\n'
+                '      printf \'[]\\n200\'\n'
+                '    fi\n'
+                '    ;;\n'
+                '  */services/light/turn_on) echo "curl: HTTP 500" >&2; exit 22 ;;\n'
+                '  *) echo \'{}\' ;;\n'
+                'esac\n',
+                encoding="utf-8",
+            )
+            mock_curl_empty_log.chmod(mock_curl_empty_log.stat().st_mode | stat.S_IEXEC)
+
+            mock_ha = bin_dir / "ha"
+            mock_ha.write_text(
+                '#!/usr/bin/env bash\n'
+                'if [ "$1" = "core" ] && [ "$2" = "logs" ]; then\n'
+                '  echo "2026-12-25 ERROR [lutron] [Errno 101] Network unreachable"\n'
+                '  exit 0\n'
+                'fi\n'
+                'exit 1\n',
+                encoding="utf-8",
+            )
+            mock_ha.chmod(mock_ha.stat().st_mode | stat.S_IEXEC)
+
+            res_jlog = subprocess.run(
+                [str(ha_api), "logs", "--tail", "10", "--level", "error"],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertIn("[lutron]", res_jlog.stdout)
+
+            # pipefail catches curl failures behind `| jq`
+            res_call_fail = subprocess.run(
+                [str(ha_api), "call", "light.turn_on", '{"entity_id":"light.kitchen"}'],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(res_call_fail.returncode, 0)
+
+            # reload-entry checks HTTP status code directly
+            res_re_ok = subprocess.run(
+                [str(ha_api), "reload-entry", "entry-ok"],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertIn("HTTP 200", res_re_ok.stdout)
+
+            res_re_fail = subprocess.run(
+                [str(ha_api), "reload-entry", "entry-fail"],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(res_re_fail.returncode, 0)
+            self.assertIn("HTTP 500", res_re_fail.stdout)
 
     def test_ha_health_report_script_with_mock_ha_api(self):
         report_script = ADDON_DIR / "harness/skills/ha-diagnostics/scripts/ha_health_report.sh"
@@ -812,6 +885,97 @@ class TestShellScriptsAndHooks(unittest.TestCase):
             self.assertEqual(res.stdout.strip(), "")
             saved = json.loads(settings_file.read_text(encoding="utf-8"))
             self.assertEqual(saved["model"], "Gemini Neon (High)")
+
+            # 9. Unclassified future Gemini model ranks ahead of known mid/frontier tiers (neon/carbon/opus)
+            models_file.write_text(
+                "gemini-4-neon-low\tGemini Neon (Low)\n"
+                "gemini-4-carbon-low\tGemini Carbon (Low)\n"
+                "claude-opus-5-5-low\tClaude Opus 5.5 (Low)\n"
+                "gemini-5-breeze-low\tGemini 5 Breeze (Low)\n"
+                "gemini-5-breeze-legacy\tGemini 5 Breeze Legacy\n",
+                encoding="utf-8",
+            )
+            res = subprocess.run(
+                [str(selector), "--sync-settings", "--print-fields"],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertEqual(res.stdout.strip(), "gemini-5-breeze-low\tGemini 5 Breeze (Low)\tlow")
+            self.assertEqual(
+                json.loads(settings_file.read_text(encoding="utf-8"))["model"],
+                "Gemini 5 Breeze (Low)",
+            )
+
+    def test_ha_offline_summary_groups_by_integration_without_leaking_secrets(self):
+        script = ADDON_DIR / "harness/skills/ha-diagnostics/scripts/ha_offline_summary.sh"
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_path = pathlib.Path(tmpdir)
+            storage_dir = tmp_path / ".storage"
+            storage_dir.mkdir(parents=True)
+            cache_file = tmp_path / "ha_entity_cache.tsv"
+
+            (storage_dir / "core.config_entries").write_text(
+                json.dumps(
+                    {
+                        "data": {
+                            "entries": [
+                                {
+                                    "entry_id": "ce-lutron",
+                                    "domain": "lutron_caseta",
+                                    "title": "Smart Bridge",
+                                    "data": {"token": "SUPER_SECRET_TOKEN_XYZ", "password": "MY_SECRET_PASSWORD"},
+                                },
+                                {
+                                    "entry_id": "ce-tplink",
+                                    "domain": "tplink",
+                                    "title": "Kasa Plugs",
+                                    "data": {"api_key": "DO_NOT_LEAK_KEY_123"},
+                                },
+                            ]
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            (storage_dir / "core.entity_registry").write_text(
+                json.dumps(
+                    {
+                        "data": {
+                            "entities": [
+                                {"entity_id": "light.hall", "config_entry_id": "ce-lutron", "platform": "lutron_caseta"},
+                                {"entity_id": "light.porch", "config_entry_id": "ce-lutron", "platform": "lutron_caseta"},
+                                {"entity_id": "switch.lamp", "config_entry_id": "ce-tplink", "platform": "tplink"},
+                                {"entity_id": "switch.tv", "config_entry_id": "ce-tplink", "platform": "tplink"},
+                            ]
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            cache_file.write_text(
+                "light.hall\tunavailable\tHall\n"
+                "light.porch\tunavailable\tPorch\n"
+                "switch.lamp\tunknown\tLamp\n"
+                "switch.tv\ton\tTV\n",
+                encoding="utf-8",
+            )
+
+            env = os.environ.copy()
+            env["HA_CONFIG_DIR"] = str(tmp_path)
+            env["HA_CACHE_FILE"] = str(cache_file)
+            env["HA_SKIP_CACHE_REFRESH"] = "1"
+
+            res = subprocess.run([str(script)], env=env, capture_output=True, text=True, check=True)
+            lines = res.stdout.strip().splitlines()
+            self.assertEqual(len(lines), 2)
+            self.assertIn("2 unavail |  0 unk |   0 ok :: lutron_caseta | Smart Bridge (ce-lutron)", lines[0])
+            self.assertIn("0 unavail |  1 unk |   1 ok :: tplink | Kasa Plugs (ce-tplink)", lines[1])
+            combined = res.stdout + res.stderr
+            self.assertNotIn("SUPER_SECRET_TOKEN_XYZ", combined)
+            self.assertNotIn("MY_SECRET_PASSWORD", combined)
+            self.assertNotIn("DO_NOT_LEAK_KEY_123", combined)
 
     def test_agy_entrypoint_multi_session_routing(self):
         entrypoint = ADDON_DIR / "rootfs/usr/local/bin/agy-entrypoint"

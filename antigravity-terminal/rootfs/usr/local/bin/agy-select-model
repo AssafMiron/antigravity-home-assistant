@@ -93,6 +93,7 @@ SKIP_TOKENS = (
     "locked",
     "upgrade",
     "orchestrator",
+    "legacy",
 )
 
 ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
@@ -309,21 +310,26 @@ def model_cost_rank(candidate: dict, desired_effort: str):
     blob = f"{candidate['id']} {candidate['label']}".lower()
     norm = re.sub(r"[\s_\-]+", " ", blob)
 
-    if any(p in norm for p in ("flash lite", "nano", "micro")) or re.search(r"\blite\b", norm):
+    if any(p in norm for p in ("flash lite", "nano", "micro")) or any(
+        re.search(rf"\b{tok}\b", norm) for tok in ("lite", "tiny", "eco", "small", "spark")
+    ):
         tier = 0
     elif re.search(r"\bhelium\b", norm):
         tier = 1
     elif any(re.search(rf"\b{tok}\b", norm) for tok in ("hydrogen", "flash", "mini", "fast", "haiku")):
         tier = 2
-    elif any(re.search(rf"\b{tok}\b", norm) for tok in ("neon", "sonnet")) or (
+    elif any(re.search(rf"\b{tok}\b", norm) for tok in ("carbon", "argon", "ultra", "opus", "o1", "o3", "o4")):
+        tier = 5
+    elif any(re.search(rf"\b{tok}\b", norm) for tok in ("neon", "sonnet", "gpt")) or (
         re.search(r"\bpro\b", norm)
         and not any(re.search(rf"\b{tok}\b", norm) for tok in ("carbon", "argon", "ultra", "opus"))
     ):
-        tier = 3
-    elif any(re.search(rf"\b{tok}\b", norm) for tok in ("carbon", "argon", "ultra", "opus")):
         tier = 4
+    elif re.search(r"\bgemini\b", norm):
+        # Unclassified future Gemini model: prefer ahead of known heavy/mid flagship tiers
+        tier = 3
     else:
-        tier = 5
+        tier = 6
 
     pref = effort_preference_map(desired_effort)
     eff = candidate.get("effort", "")
