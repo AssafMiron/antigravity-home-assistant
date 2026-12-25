@@ -65,16 +65,29 @@ timer:
 
 ---
 
-## 2. Immediate Reload After Editing Helpers
-Never restart Home Assistant when adding or updating YAML helpers!
-Use the instant helper reload endpoint:
+## 2. Modern Template Entities (HA 2026.6+)
+Legacy `platform: template` entities were **removed in HA 2026.6**. Define template sensors/binary sensors under top-level `template:` (see [templates.md](./references/templates.md) for the full legacy→modern migration table and trigger-based templates):
+```yaml
+template:
+  - sensor:
+      - name: "Power (kW)"
+        unique_id: power_kw
+        default_entity_id: sensor.power_kw
+        unit_of_measurement: "kW"
+        state: "{{ states('sensor.power_w') | float(0) / 1000 }}"
+        availability: "{{ has_value('sensor.power_w') }}"
+```
+
+## 3. Immediate Reload After Editing Helpers or Templates
+Never restart Home Assistant when adding or updating YAML helpers or template entities:
 ```bash
 ha-api reload helpers
+ha-api reload templates
 ```
 
 ---
 
-## 3. Controlling Helpers via CLI
+## 4. Controlling Helpers via CLI
 To test or change helper values instantly:
 ```bash
 # Toggle input_boolean:

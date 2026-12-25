@@ -6,7 +6,7 @@
 
 Bring **Google Antigravity CLI (`agy`)** directly into your Home Assistant sidebar!
 
-Inspired by [`heytcass/home-assistant-addons`](https://github.com/heytcass/home-assistant-addons) for Claude, this repository provides the **Antigravity Terminal** add-on for Home Assistant, equipped with a built-in **Home Assistant Harness** (Rules, Skills, Fast Prompt Router, Lifecycle Safety Hooks, and Live HA API tools) so Antigravity natively understands your smart home, entities, automations, and Lovelace dashboards.
+Inspired by [`heytcass/home-assistant-addons`](https://github.com/heytcass/home-assistant-addons) for Claude, with Home Assistant 2026 validation, migration, duplicate-detection, and advisor patterns inspired by [`ESJavadex/claude-homeassistant-plugins`](https://github.com/ESJavadex/claude-homeassistant-plugins) (thank you to Javier Santos / `@ESJavadex`!), this repository provides the **Antigravity Terminal** add-on for Home Assistant, equipped with a built-in **Home Assistant Harness** (Rules, 10 Skills, Offline HA 2026 Validators, Fast Prompt Router, Lifecycle Safety Hooks, and Live HA API tools) so Antigravity natively understands your smart home, entities, automations, and Lovelace dashboards.
 
 ---
 
@@ -39,11 +39,17 @@ Inspired by [`heytcass/home-assistant-addons`](https://github.com/heytcass/home-
     - `ha-automations`: End-to-end workflow for discovering live entities, writing modern multi-path automations (`choose`, trigger IDs, blueprints), validating, and hot-reloading.
     - `ha-dashboards`: Builds modern Lovelace `sections` views and `tile` cards tailored to your actual rooms and installed HACS resources.
     - `ha-diagnostics`: Runs health audits, identifies `unavailable`/`unknown` entities, inspects error logs, and checks SQLite recorder database bloat.
-    - `ha-notifications`: Sends persistent and push notifications to Home Assistant companion devices.
-    - `ha-helpers`: Manages input booleans, numbers, datetimes, and timer helpers safely.
-  - **Safety & Backup Hooks (`hooks.json`)**:
-    - `SessionStart`: Automatically populates the entity cache and injects your live Home Assistant Core version and total entity count.
+    - `ha-notifications`: Sends Telegram bot (HA 2026.11+ UI notify entities) and companion push notifications.
+    - `ha-helpers`: Manages helpers and modern `template:` entities (`references/templates.md`) with zero-restart reload.
+    - `ha-check`: Runs end-to-end offline HA 2026 YAML, structure, dashboard, and live config validation.
+    - `ha-upgrade`: Creates risk-ordered modernization plans and previews breaking changes before HA upgrades.
+    - `ha-find-duplicates`: Finds exact duplicates, clustered near-duplicates, and trigger conflicts across old/new syntax.
+    - `ha-suggestions`: Read-only smart home advisor using real entities, areas, floors, and labels.
+  - **Safety, Validation & Backup Hooks (`hooks.json`)**:
+    - `SessionStart`: Automatically populates the entity cache (full 120s TTL) and injects your live Home Assistant Core version and total entity count.
+    - `PreInvocation`: Fast `invocationNum == 0` prompt router with 0-token shortcuts (`/toggle`, `/status`, `/reload`, `/debug`, `/health`, `/offline`, `/areas`, `/check`, `/duplicates`).
     - `PreToolUse`: Automatically backs up any existing YAML file to `/data/backups/<YYYY-MM-DD>/` before Antigravity modifies it, and prompts before touching `secrets.yaml` or core `.storage` registries.
+    - `PostToolUse`: Runs offline HA 2026 YAML & Lovelace validators after every edit, returning `{}` when clean and concise credential-redacted findings (with UI dashboard `where` breadcrumbs) when issues are detected.
 - **⚡ Pre-Authenticated `ha` & `ha-api` CLI Tools**:
   - Includes the official Home Assistant `ha` Supervisor CLI and a fast `ha-api` REST helper pre-wired with `SUPERVISOR_TOKEN` to query live entity states, render Jinja2 templates against live data, validate configs, and hot-reload automations without restarting Home Assistant.
 

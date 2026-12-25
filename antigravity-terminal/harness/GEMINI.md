@@ -50,7 +50,7 @@ When executing terminal commands (such as via `run_command`):
 
 ## 4. Live CLI Tools & Pre-Packaged Recipes
 
-### A. `ha-api` (Optimized REST CLI)
+### A. `ha-api` (Optimized REST & Offline Validator CLI)
 - `ha-api toggle <entity_id>` — Direct single-step toggle for lights, switches, helpers, covers, locks.
 - `ha-api quick-call <domain.svc> [entity_id]` — Direct service call without JSON ceremony.
 - `ha-api states [--compact] [filter]` — Compact entity states (`entity_id` and `state` only).
@@ -58,7 +58,11 @@ When executing terminal commands (such as via `run_command`):
 - `ha-api services [domain]` — List available services.
 - `ha-api call <domain.service> ['json']` — Call service with JSON payload.
 - `ha-api template '<jinja2>'` — Test Jinja2 templates live.
-- `ha-api check` — Validate Home Assistant configuration.
+- `ha-api check` — Validate Home Assistant configuration via Core API.
+- `ha-api validate [path] [--ha-version=X]` — **Offline** HA 2026 YAML & structure validation (no token/network required).
+- `ha-api validate-dashboard <file> [--strict]` — **Offline** Lovelace YAML or `.storage/lovelace*` validation with UI `where` breadcrumbs.
+- `ha-api duplicates [path] [--verbose]` — **Offline** exact/near duplicate and trigger-conflict finder.
+- `ha-api areas` / `ha-api registry [areas|floors|labels|summary]` — **Offline** safe registry summary (zero credentials).
 - `ha-api version` — Show installed HA Core version and latest available version.
 - `ha-api reload <automations|scripts|scenes|groups|themes|helpers|templates|lovelace|all>` — Hot-reload without Core restart.
 - `ha-api logs [--tail N] [--level L]` — Filtered Core error log.
@@ -74,10 +78,15 @@ When executing terminal commands (such as via `run_command`):
 ## 5. Slash Commands & Quick Actions Reference
 
 Documented shortcuts for rapid user execution:
-- `/toggle <entity_id>`: Immediately toggle a switch, light, or helper.
-- `/status [filter]`: Show compact state of matching devices (e.g. `/status climate`, `/status battery`).
-- `/debug [integration]`: Fetch targeted error logs for an integration or system.
+- `/toggle <entity_id>`: Immediately toggle a switch, light, or helper (0 tokens).
+- `/status [filter]`: Show compact state of matching devices (0 tokens).
+- `/debug [integration]`: Fetch targeted error logs for an integration or system (0 tokens).
+- `/health`: Run full Home Assistant health report (0 tokens).
+- `/offline`: Group unavailable/unknown entities by integration safely (0 tokens).
+- `/areas`: Show safe area/floor/entity-count inventory (0 tokens).
+- `/check [path]`: Offline HA 2026 config & structure check (0 tokens if clean; 1-turn summary if issues found).
+- `/duplicates [path]`: Detect duplicate & conflicting automations/scripts (0 tokens if clean; 1-turn report if found).
 - `/automation <name>`: Scaffold a modern automation with triggers and actions.
 - `/widget <type>`: Generate Lovelace Tile, Gauge, or Button card YAML.
 - `/helper <type> <name>`: Create an `input_boolean`, `input_select`, or `timer`.
-- `/reload`: Hot-reload automations, scripts, and helpers.
+- `/reload [target]`: Hot-reload automations, scripts, scenes, helpers, templates, or lovelace (0 tokens).

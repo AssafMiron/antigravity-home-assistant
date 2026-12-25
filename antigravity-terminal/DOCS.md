@@ -52,29 +52,45 @@ ha-api logs --tail 30 --level error
 # Test a Jinja2 template against live Home Assistant state
 ha-api template '{{ states("sensor.outdoor_temperature") }}'
 
-# Validate configuration and hot-reload without restarting HA
+# Validate configuration (offline HA 2026 check, no network needed) and hot-reload
+ha-api validate /homeassistant
+ha-api validate-dashboard /homeassistant/.storage/lovelace
+ha-api duplicates /homeassistant
+ha-api areas
+ha-api version
+
+# Live Core check and hot-reload without restarting HA
 ha-api check
-ha-api reload automations # or: scripts, scenes, helpers, all
+ha-api reload automations # or: scripts, scenes, helpers, templates, lovelace, all
 ```
 
 ## Built-in Skills & Token-Efficient Workflows
 
-The harness includes 6 dedicated skills optimized for low-token, single-turn execution:
+The harness includes 10 dedicated skills optimized for low-token, single-turn execution:
 - **`ha-device-control`**: Fast toggles, service calls, battery level checks, unavailable device scans.
-- **`ha-notifications`**: Telegram bot and Mobile App push alert setup and message dispatching.
-- **`ha-helpers`**: Creating and configuring `input_boolean`, `input_select`, `input_number`, and `timer` helpers.
-- **`ha-automations`**: Motion toggles, switch synchronization, and schedule-based automations with instant hot-reload.
-- **`ha-dashboards`**: Lovelace Sections views, Tile cards, climate controls, and widget generators.
-- **`ha-diagnostics`**: Integration-specific error grepping, system startup checks, and database health audits.
+- **`ha-notifications`**: Telegram bot (HA 2026.11+ UI notify entities) and Mobile App push alert dispatching.
+- **`ha-helpers`**: Creating and configuring helpers and modern `template:` entities (`references/templates.md`) with zero-restart reload.
+- **`ha-automations`**: Modern automations, blueprints (`references/blueprints.md`), and AI/Assist patterns (`references/ai-and-assist.md`).
+- **`ha-dashboards`**: Lovelace Sections views, Tile cards, `perform-action`, `grid_options`, and safe editing guidance.
+- **`ha-diagnostics`**: Journal-first logs, Settings → Repairs, post-outage network triage, and SQLite health audits.
+- **`ha-check`**: End-to-end offline YAML, structure, dashboard, and live config validation.
+- **`ha-upgrade`**: Version-gated migration plans and pre-upgrade breaking-change previews (`--ha-version=<latest>`).
+- **`ha-find-duplicates`**: Canonical exact/near duplicate clustering and trigger-conflict detection.
+- **`ha-suggestions`**: Read-only smart home advisor using live entities, areas, floors, and labels.
 
 ## Recommended Slash Commands & Shortcuts
 
 Inside the `agy` CLI, use these shortcuts or prompt patterns for immediate, low-cost execution:
-- `/toggle <entity_id>`: Instantly toggles an entity (`ha-api toggle <entity_id>`).
-- `/status [filter]`: Displays a compact summary of matching entities without querying all states.
-- `/debug [integration]`: Tails only the relevant error log entries for that integration.
+- `/toggle <entity_id>`: Instantly toggles an entity (0 tokens).
+- `/status [filter]`: Displays a compact summary of matching entities (0 tokens).
+- `/debug [integration]`: Tails only the relevant error log entries for that integration (0 tokens).
+- `/health`: Runs the full HA health & diagnostics report (0 tokens).
+- `/offline`: Groups unavailable/unknown entities by integration safely (0 tokens).
+- `/areas`: Displays safe area, floor, and entity counts (0 tokens).
+- `/check [path]`: Runs offline HA 2026 YAML & structure validation (0 tokens when clean; 1-turn analysis on findings).
+- `/duplicates [path]`: Detects duplicate or conflicting automations/scripts (0 tokens when clean).
 - `/helper <type> <name>`: Scaffolds and reloads an input helper without restart.
-- `/reload`: Hot-reloads automations, scripts, scenes, and helpers.
+- `/reload [target]`: Hot-reloads automations, scripts, scenes, helpers, templates, or lovelace (0 tokens).
 
 To reduce token costs by up to 70-80%, the add-on defaults to `default_model: cheapest` and `default_effort: low`, automatically selecting the lowest-cost available model at startup (and self-healing if a previously selected model is retired). Only escalate to larger models or higher effort for intricate blueprints or complex Jinja2 architecture.
 

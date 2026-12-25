@@ -721,6 +721,77 @@ class TestShellScriptsAndHooks(unittest.TestCase):
             self.assertEqual(out.get("terminationBehavior"), "terminate")
             self.assertIn("light.office", out["injectSteps"][0]["systemMessage"]["systemMessage"])
 
+            # 6. /health and /offline routes -> 0-token terminate
+            skills_dir = tmp_path / "skills"
+            diag_scripts = skills_dir / "ha-diagnostics" / "scripts"
+            diag_scripts.mkdir(parents=True)
+            for sname, msg in (
+                ("ha_health_report.sh", "HEALTH_OK"),
+                ("ha_offline_summary.sh", "OFFLINE_NONE"),
+            ):
+                sp = diag_scripts / sname
+                sp.write_text(f"#!/usr/bin/env bash\necho '{msg}'\n", encoding="utf-8")
+                sp.chmod(sp.stat().st_mode | stat.S_IEXEC)
+            env_skills = env.copy()
+            env_skills["HA_SKILLS_DIR"] = str(skills_dir)
+
+            res = subprocess.run([str(hook)], input=json.dumps({"invocationNum": 0, "lastUserInput": "/health"}), env=env_skills, capture_output=True, text=True, check=True)
+            out = json.loads(res.stdout)
+            self.assertEqual(out.get("terminationBehavior"), "terminate")
+            self.assertIn("HEALTH_OK", out["injectSteps"][0]["systemMessage"]["systemMessage"])
+
+            res = subprocess.run([str(hook)], input=json.dumps({"invocationNum": 0, "lastUserInput": "/offline"}), env=env_skills, capture_output=True, text=True, check=True)
+            out = json.loads(res.stdout)
+            self.assertEqual(out.get("terminationBehavior"), "terminate")
+            self.assertIn("OFFLINE_NONE", out["injectSteps"][0]["systemMessage"]["systemMessage"])
+
+            # 7. /areas route -> 0-token terminate
+            res = subprocess.run([str(hook)], input=json.dumps({"invocationNum": 0, "lastUserInput": "/areas"}), env=env_skills, capture_output=True, text=True, check=True)
+            out = json.loads(res.stdout)
+            self.assertEqual(out.get("terminationBehavior"), "terminate")
+            self.assertIn("MOCK_HA_API_CALLED: areas", out["injectSteps"][0]["systemMessage"]["systemMessage"])
+
+            # 8. /check clean -> terminate (0 tokens); findings -> inject_and_continue
+            mock_ha_api.write_text(
+                '#!/usr/bin/env bash\n'
+                'if [ "$1" = "validate" ]; then\n'
+                '  if [ "$2" = "bad" ]; then\n'
+                '    echo \'{"yaml":{"summary":{"valid":false,"warnings":1,"upcoming":0}},"structure":{"issues":[{"type":"missing_include"}]}}\'\n'
+                '  else\n'
+                '    echo \'{"yaml":{"summary":{"valid":true,"warnings":0,"upcoming":0}},"structure":{"issues":[]}}\'\n'
+                '  fi\n'
+                'elif [ "$1" = "duplicates" ]; then\n'
+                '  if [ "$2" = "dups" ]; then\n'
+                '    echo \'{"status":"duplicates_found","summary":{"exact_duplicate_groups":1}}\'\n'
+                '  else\n'
+                '    echo \'{"status":"clean"}\'\n'
+                '  fi\n'
+                'fi\n',
+                encoding="utf-8",
+            )
+            mock_ha_api.chmod(mock_ha_api.stat().st_mode | stat.S_IEXEC)
+
+            res = subprocess.run([str(hook)], input=json.dumps({"invocationNum": 0, "lastUserInput": "/check"}), env=env_skills, capture_output=True, text=True, check=True)
+            out = json.loads(res.stdout)
+            self.assertEqual(out.get("terminationBehavior"), "terminate")
+            self.assertIn("0 errors, 0 warnings", out["injectSteps"][0]["systemMessage"]["systemMessage"])
+
+            res = subprocess.run([str(hook)], input=json.dumps({"invocationNum": 0, "lastUserInput": "/check bad"}), env=env_skills, capture_output=True, text=True, check=True)
+            out = json.loads(res.stdout)
+            self.assertEqual(out.get("terminationBehavior"), "")
+            self.assertIn("missing_include", out["injectSteps"][0]["systemMessage"]["systemMessage"])
+
+            # 9. /duplicates clean -> terminate; found -> inject_and_continue
+            res = subprocess.run([str(hook)], input=json.dumps({"invocationNum": 0, "lastUserInput": "/duplicates"}), env=env_skills, capture_output=True, text=True, check=True)
+            out = json.loads(res.stdout)
+            self.assertEqual(out.get("terminationBehavior"), "terminate")
+            self.assertIn("No duplicate or conflicting", out["injectSteps"][0]["systemMessage"]["systemMessage"])
+
+            res = subprocess.run([str(hook)], input=json.dumps({"invocationNum": 0, "lastUserInput": "/duplicates dups"}), env=env_skills, capture_output=True, text=True, check=True)
+            out = json.loads(res.stdout)
+            self.assertEqual(out.get("terminationBehavior"), "")
+            self.assertIn("duplicates_found", out["injectSteps"][0]["systemMessage"]["systemMessage"])
+
     def test_existing_skills_use_modern_ha_2026_syntax(self):
         auto_skill = (ADDON_DIR / "harness/skills/ha-automations/SKILL.md").read_text(encoding="utf-8")
         self.assertIn("sequence:", auto_skill)

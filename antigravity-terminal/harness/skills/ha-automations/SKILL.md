@@ -122,6 +122,13 @@ awk -F'\t' -v k="<keyword>" '$1 ~ k || $3 ~ k' /tmp/ha_entity_cache.tsv
 ## Step 4: Validate and Hot-Reload
 Always validate and hot-reload immediately without restarting Core:
 ```bash
-ha-api check
+ha-api validate /homeassistant/automations.yaml  # offline HA 2026 check
+ha-api check                                      # live HA Core check (BypassSandbox: true)
 ha-api reload automations
 ```
+
+## Additional References
+Read on demand when the task requires them:
+- [automation_patterns.md](./references/automation_patterns.md) — trigger IDs, purpose-specific triggers (2026.7+), 2026.5–2026.7 renames, `target: exclude:` (2026.11+)
+- [blueprints.md](./references/blueprints.md) — blueprint schema, collapsed sections, conditional `visible:` inputs (2026.11+)
+- [ai-and-assist.md](./references/ai-and-assist.md) — `ai_task.generate_data`, `assist_satellite.*`, and built-in MCP Server (2026.10+)

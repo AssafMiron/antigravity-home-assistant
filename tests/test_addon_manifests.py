@@ -140,6 +140,7 @@ class TestAddonManifests(unittest.TestCase):
             rf"(?m)^##\s+{re.escape(version)}\s*$",
             f"CHANGELOG.md must include a '## {version}' section for the current version",
         )
+        self.assertIn("ESJavadex/claude-homeassistant-plugins", changelog)
 
     def test_dockerfile_requirements(self):
         dockerfile = (ADDON_DIR / "Dockerfile").read_text(encoding="utf-8")
@@ -208,6 +209,10 @@ class TestAddonManifests(unittest.TestCase):
             "ha-device-control",
             "ha-notifications",
             "ha-helpers",
+            "ha-check",
+            "ha-upgrade",
+            "ha-find-duplicates",
+            "ha-suggestions",
         }
         found_skills = set()
 
@@ -221,6 +226,16 @@ class TestAddonManifests(unittest.TestCase):
             found_skills.add(meta["name"])
 
         self.assertEqual(found_skills, expected_skills)
+
+        # Progressive-disclosure 2026 reference files
+        for rel_ref in (
+            "ha-helpers/references/templates.md",
+            "ha-automations/references/blueprints.md",
+            "ha-automations/references/ai-and-assist.md",
+            "ha-automations/references/automation_patterns.md",
+            "ha-dashboards/references/lovelace_sections.md",
+        ):
+            self.assertTrue((skills_dir / rel_ref).is_file(), f"Missing reference: {rel_ref}")
 
 
 if __name__ == "__main__":
