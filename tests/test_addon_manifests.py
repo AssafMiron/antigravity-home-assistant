@@ -140,6 +140,7 @@ class TestAddonManifests(unittest.TestCase):
             rf"(?m)^##\s+{re.escape(version)}\s*$",
             f"CHANGELOG.md must include a '## {version}' section for the current version",
         )
+        self.assertIn("ESJavadex/claude-homeassistant-plugins", changelog)
 
     def test_dockerfile_requirements(self):
         dockerfile = (ADDON_DIR / "Dockerfile").read_text(encoding="utf-8")
@@ -158,6 +159,8 @@ class TestAddonManifests(unittest.TestCase):
         self.assertIn("/usr/local/bin/agy-entrypoint", dockerfile)
         self.assertIn("/usr/local/bin/agy-select-model", dockerfile)
         self.assertIn("/usr/local/bin/ha-api", dockerfile)
+        self.assertIn("/opt/ha-agy-harness/hooks/*.py", dockerfile)
+        self.assertIn("/opt/ha-agy-harness/scripts/*.py", dockerfile)
         self.assertIn("bsdextrautils", dockerfile)
         self.assertIn("WORKDIR /homeassistant", dockerfile)
 
@@ -167,16 +170,35 @@ class TestAddonManifests(unittest.TestCase):
         hooks_data = json.loads(hooks_json_path.read_text(encoding="utf-8"))
 
         self.assertIn("ha-session-context", hooks_data)
+        self.assertIn("ha-prompt-router", hooks_data)
         self.assertIn("ha-pre-edit-safety", hooks_data)
         self.assertIn("ha-post-edit-validate", hooks_data)
 
-        for script_name in ("session_start.sh", "pre_edit_backup.sh", "post_edit_check.sh"):
+        for script_name in (
+            "session_start.sh",
+            "user_prompt_router.sh",
+            "pre_edit_backup.sh",
+            "post_edit_check.sh",
+            "post_edit_validate.py",
+        ):
             script_path = ADDON_DIR / "harness" / "hooks" / script_name
             self.assertTrue(script_path.is_file(), f"Missing hook script: {script_name}")
             self.assertTrue(
                 os.access(script_path, os.X_OK),
                 f"Hook script must be executable: {script_name}",
             )
+
+        scripts_dir = ADDON_DIR / "harness" / "scripts"
+        for validator_name in (
+            "ha_yaml.py",
+            "validate_yaml.py",
+            "lovelace_validator.py",
+            "check_config.py",
+            "find_duplicates.py",
+        ):
+            v_path = scripts_dir / validator_name
+            self.assertTrue(v_path.is_file(), f"Missing validator script: {validator_name}")
+            self.assertTrue(os.access(v_path, os.X_OK), f"Validator must be executable: {validator_name}")
 
     def test_harness_skills_frontmatter(self):
         skills_dir = ADDON_DIR / "harness" / "skills"
@@ -187,6 +209,10 @@ class TestAddonManifests(unittest.TestCase):
             "ha-device-control",
             "ha-notifications",
             "ha-helpers",
+            "ha-check",
+            "ha-upgrade",
+            "ha-find-duplicates",
+            "ha-suggestions",
         }
         found_skills = set()
 
@@ -200,6 +226,16 @@ class TestAddonManifests(unittest.TestCase):
             found_skills.add(meta["name"])
 
         self.assertEqual(found_skills, expected_skills)
+
+        # Progressive-disclosure 2026 reference files
+        for rel_ref in (
+            "ha-helpers/references/templates.md",
+            "ha-automations/references/blueprints.md",
+            "ha-automations/references/ai-and-assist.md",
+            "ha-automations/references/automation_patterns.md",
+            "ha-dashboards/references/lovelace_sections.md",
+        ):
+            self.assertTrue((skills_dir / rel_ref).is_file(), f"Missing reference: {rel_ref}")
 
 
 if __name__ == "__main__":

@@ -71,3 +71,20 @@ views:
       entity: binary_sensor.water_leak_kitchen
       state: "on"
 ```
+
+## HA 2026 Dashboard Standards
+- **Actions**: Always use `action: perform-action` + `perform_action:` + `data:` + `target:` (replaces `call-service` + `service:`).
+- **Grid sizing**: Use `grid_options: { columns: 6, rows: 1 }` on the 12-column grid (replaces `layout_options`).
+- **Sections**: Use `type: grid` with a leading `type: heading` card (replaces section `title:`).
+- **Heading badges**: Use `badges:` (replaces deprecated `entities:`).
+- **Color**: Use `color: state` (replaces `state_color: true`).
+- **YAML-mode registration (HA 2026.2+)**:
+  ```yaml
+  lovelace:
+    resource_mode: yaml
+    dashboards:
+      lovelace:
+        mode: yaml
+        filename: ui-lovelace.yaml
+  ```
+- **Validate offline**: `ha-api validate-dashboard <file>` (supports both YAML and `.storage/lovelace*` JSON with `where` breadcrumbs).

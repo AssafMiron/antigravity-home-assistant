@@ -60,12 +60,14 @@ bashio::log.info "Installing Home Assistant Harness into ~/.gemini/config/..."
 mkdir -p /root/.gemini/config/rules
 mkdir -p /root/.gemini/config/skills
 mkdir -p /root/.gemini/config/hooks
+mkdir -p /root/.gemini/config/scripts
 
 cp -rf /opt/ha-agy-harness/GEMINI.md /root/.gemini/config/GEMINI.md
 cp -rf /opt/ha-agy-harness/rules/* /root/.gemini/config/rules/
 cp -rf /opt/ha-agy-harness/skills/* /root/.gemini/config/skills/
 cp -rf /opt/ha-agy-harness/hooks/* /root/.gemini/config/hooks/
-chmod +x /root/.gemini/config/hooks/*.sh
+cp -rf /opt/ha-agy-harness/scripts/* /root/.gemini/config/scripts/
+chmod +x /root/.gemini/config/hooks/*.sh /root/.gemini/config/hooks/*.py /root/.gemini/config/scripts/*.py
 
 # Enable or disable safety hooks based on add-on configuration
 ENABLE_HOOKS=$(bashio::config 'enable_safety_hooks')

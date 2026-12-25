@@ -28,6 +28,7 @@ class TestShellScriptsAndHooks(unittest.TestCase):
             ADDON_DIR / "rootfs/usr/local/bin/prepare-ttyd-ui",
             ADDON_DIR / "rootfs/usr/local/bin/register-ha-sidebar-icon",
             ADDON_DIR / "harness/hooks/session_start.sh",
+            ADDON_DIR / "harness/hooks/user_prompt_router.sh",
             ADDON_DIR / "harness/hooks/pre_edit_backup.sh",
             ADDON_DIR / "harness/hooks/post_edit_check.sh",
             ADDON_DIR / "harness/skills/ha-diagnostics/scripts/ha_health_report.sh",
@@ -174,7 +175,10 @@ class TestShellScriptsAndHooks(unittest.TestCase):
             msg = out["injectSteps"][0]["systemMessage"]["systemMessage"]
             self.assertIn("2026.11.1", msg)
             self.assertIn("Total Entities: 2", msg)
-            self.assertTrue(pathlib.Path(env["HA_CACHE_FILE"]).is_file())
+            cache_path = pathlib.Path(env["HA_CACHE_FILE"])
+            self.assertTrue(cache_path.is_file())
+            import time
+            self.assertLess(abs(time.time() - cache_path.stat().st_mtime), 60)
 
     def test_ha_api_commands_with_mock_curl(self):
         ha_api = ADDON_DIR / "rootfs/usr/local/bin/ha-api"
@@ -288,10 +292,102 @@ class TestShellScriptsAndHooks(unittest.TestCase):
             res = subprocess.run([str(ha_api), "check"], env=env, capture_output=True, text=True, check=True)
             self.assertEqual(json.loads(res.stdout)["result"], "valid")
 
-            # reload automations, scripts, scenes, groups, themes, helpers, all & invalid target
-            for target in ("automations", "scripts", "scenes", "groups", "themes", "helpers", "all"):
+            # reload automations, scripts, scenes, groups, themes, helpers, templates, lovelace, all & invalid target
+            curl_log = bin_dir / "curl_urls.log"
+            mock_curl_reload = bin_dir / "curl"
+            mock_curl_reload.write_text(
+                '#!/usr/bin/env bash\n'
+                'LAST="${!#}"\n'
+                f'echo "$LAST" >> "{curl_log}"\n'
+                'case "$LAST" in\n'
+                '  */states) echo \'[{"entity_id":"light.kitchen","state":"on","attributes":{"friendly_name":"Kitchen Light"}}]\' ;;\n'
+                '  */config) echo \'{"version":"2026.11.2"}\' ;;\n'
+                '  *) echo \'[]\' ;;\n'
+                'esac\n',
+                encoding="utf-8",
+            )
+            mock_curl_reload.chmod(mock_curl_reload.stat().st_mode | stat.S_IEXEC)
+            for target in ("automations", "scripts", "scenes", "groups", "themes", "helpers", "templates", "lovelace", "all"):
                 res = subprocess.run([str(ha_api), "reload", target], env=env, capture_output=True, text=True, check=True)
                 self.assertTrue(res.stdout.strip())
+            logged_urls = curl_log.read_text(encoding="utf-8")
+            self.assertIn("/services/template/reload", logged_urls)
+            self.assertIn("/services/lovelace/reload_resources", logged_urls)
+            self.assertIn("/services/input_datetime/reload", logged_urls)
+            self.assertIn("/services/input_button/reload", logged_urls)
+            self.assertIn("/services/counter/reload", logged_urls)
+            self.assertIn("/services/schedule/reload", logged_urls)
+
+            # version reads .HA_VERSION and `ha core info` latest
+            ha_conf = bin_dir / "ha_conf"
+            ha_conf.mkdir()
+            (ha_conf / ".HA_VERSION").write_text("2026.11.1\n", encoding="utf-8")
+            mock_ha_ver = bin_dir / "ha"
+            mock_ha_ver.write_text(
+                '#!/usr/bin/env bash\n'
+                'if [ "$1" = "core" ] && [ "$2" = "info" ]; then\n'
+                '  printf "version: 2026.11.1\\nversion_latest: 2026.12.0\\n"\n'
+                '  exit 0\n'
+                'fi\n'
+                'exit 1\n',
+                encoding="utf-8",
+            )
+            mock_ha_ver.chmod(mock_ha_ver.stat().st_mode | stat.S_IEXEC)
+            env_ver = env.copy()
+            env_ver["HA_CONFIG_DIR"] = str(ha_conf)
+            res_ver = subprocess.run([str(ha_api), "version"], env=env_ver, capture_output=True, text=True, check=True)
+            self.assertIn("installed=2026.11.1", res_ver.stdout)
+            self.assertIn("latest=2026.12.0", res_ver.stdout)
+
+            # states --compact avoids eval on special characters
+            env_safe = env.copy()
+            env_safe["HA_CACHE_FILE"] = str(bin_dir / "safe_cache.tsv")
+            pathlib.Path(env_safe["HA_CACHE_FILE"]).write_text("light.kitchen\ton\tKitchen\n", encoding="utf-8")
+            res_safe = subprocess.run(
+                [str(ha_api), "states", "--compact", "$(echo PWNED)"],
+                env=env_safe,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertNotIn("PWNED", res_safe.stdout)
+
+            # Restore standard mock curl for remaining assertions
+            mock_curl.write_text(
+                '#!/usr/bin/env bash\n'
+                'LAST="${!#}"\n'
+                'case "$LAST" in\n'
+                '  */states/light.kitchen)\n'
+                '    echo \'{"entity_id":"light.kitchen","state":"on","attributes":{"friendly_name":"Kitchen Light"}}\'\n'
+                '    ;;\n'
+                '  */states)\n'
+                '    echo \'[{"entity_id":"light.kitchen","state":"on","attributes":{"friendly_name":"Kitchen Light"}},{"entity_id":"sensor.temp","state":"22.5","attributes":{"friendly_name":"Temperature"}}]\'\n'
+                '    ;;\n'
+                '  */services/light/turn_on|*/services/light/toggle)\n'
+                '    echo \'[{"entity_id":"light.kitchen","state":"on"}]\'\n'
+                '    ;;\n'
+                '  */services/automation/reload)\n'
+                '    echo \'[]\'\n'
+                '    ;;\n'
+                '  */services)\n'
+                '    echo \'[{"domain":"light","services":{"turn_on":{},"turn_off":{}}}]\'\n'
+                '    ;;\n'
+                '  */template)\n'
+                '    echo "22.5"\n'
+                '    ;;\n'
+                '  */config/core/check_config)\n'
+                '    echo \'{"result":"valid","errors":null}\'\n'
+                '    ;;\n'
+                '  */error_log)\n'
+                '    echo "2026-11-12 ERROR [homeassistant.components] Sample error"\n'
+                '    ;;\n'
+                '  *)\n'
+                '    echo \'{}\'\n'
+                '    ;;\n'
+                'esac\n',
+                encoding="utf-8",
+            )
+            mock_curl.chmod(mock_curl.stat().st_mode | stat.S_IEXEC)
 
             # toggle & quick-call
             res_toggle = subprocess.run([str(ha_api), "toggle", "light.kitchen"], env=env, capture_output=True, text=True, check=True)
@@ -610,6 +706,108 @@ class TestShellScriptsAndHooks(unittest.TestCase):
             out = json.loads(res.stdout)
             self.assertEqual(out.get("terminationBehavior"), "terminate")
             self.assertIn("automations", out["injectSteps"][0]["systemMessage"]["systemMessage"])
+
+            # 4. invocationNum > 0 -> immediate pass-through (never runs ha-api on tool round-trips)
+            followup_payload = json.dumps({"invocationNum": 1, "lastUserInput": "/toggle light.kitchen"})
+            res = subprocess.run([str(hook)], input=followup_payload, env=env, capture_output=True, text=True, check=True)
+            out = json.loads(res.stdout)
+            self.assertEqual(out.get("terminationBehavior"), "")
+            self.assertNotIn("injectSteps", out)
+
+            # 5. lastUserInput fast path (no transcriptPath needed)
+            direct_payload = json.dumps({"invocationNum": 0, "lastUserInput": "/toggle light.office"})
+            res = subprocess.run([str(hook)], input=direct_payload, env=env, capture_output=True, text=True, check=True)
+            out = json.loads(res.stdout)
+            self.assertEqual(out.get("terminationBehavior"), "terminate")
+            self.assertIn("light.office", out["injectSteps"][0]["systemMessage"]["systemMessage"])
+
+            # 6. /health and /offline routes -> 0-token terminate
+            skills_dir = tmp_path / "skills"
+            diag_scripts = skills_dir / "ha-diagnostics" / "scripts"
+            diag_scripts.mkdir(parents=True)
+            for sname, msg in (
+                ("ha_health_report.sh", "HEALTH_OK"),
+                ("ha_offline_summary.sh", "OFFLINE_NONE"),
+            ):
+                sp = diag_scripts / sname
+                sp.write_text(f"#!/usr/bin/env bash\necho '{msg}'\n", encoding="utf-8")
+                sp.chmod(sp.stat().st_mode | stat.S_IEXEC)
+            env_skills = env.copy()
+            env_skills["HA_SKILLS_DIR"] = str(skills_dir)
+
+            res = subprocess.run([str(hook)], input=json.dumps({"invocationNum": 0, "lastUserInput": "/health"}), env=env_skills, capture_output=True, text=True, check=True)
+            out = json.loads(res.stdout)
+            self.assertEqual(out.get("terminationBehavior"), "terminate")
+            self.assertIn("HEALTH_OK", out["injectSteps"][0]["systemMessage"]["systemMessage"])
+
+            res = subprocess.run([str(hook)], input=json.dumps({"invocationNum": 0, "lastUserInput": "/offline"}), env=env_skills, capture_output=True, text=True, check=True)
+            out = json.loads(res.stdout)
+            self.assertEqual(out.get("terminationBehavior"), "terminate")
+            self.assertIn("OFFLINE_NONE", out["injectSteps"][0]["systemMessage"]["systemMessage"])
+
+            # 7. /areas route -> 0-token terminate
+            res = subprocess.run([str(hook)], input=json.dumps({"invocationNum": 0, "lastUserInput": "/areas"}), env=env_skills, capture_output=True, text=True, check=True)
+            out = json.loads(res.stdout)
+            self.assertEqual(out.get("terminationBehavior"), "terminate")
+            self.assertIn("MOCK_HA_API_CALLED: areas", out["injectSteps"][0]["systemMessage"]["systemMessage"])
+
+            # 8. /check clean -> terminate (0 tokens); findings -> inject_and_continue
+            mock_ha_api.write_text(
+                '#!/usr/bin/env bash\n'
+                'if [ "$1" = "validate" ]; then\n'
+                '  if [ "$2" = "bad" ]; then\n'
+                '    echo \'{"yaml":{"summary":{"valid":false,"warnings":1,"upcoming":0}},"structure":{"issues":[{"type":"missing_include"}]}}\'\n'
+                '  else\n'
+                '    echo \'{"yaml":{"summary":{"valid":true,"warnings":0,"upcoming":0}},"structure":{"issues":[]}}\'\n'
+                '  fi\n'
+                'elif [ "$1" = "duplicates" ]; then\n'
+                '  if [ "$2" = "dups" ]; then\n'
+                '    echo \'{"status":"duplicates_found","summary":{"exact_duplicate_groups":1}}\'\n'
+                '  else\n'
+                '    echo \'{"status":"clean"}\'\n'
+                '  fi\n'
+                'fi\n',
+                encoding="utf-8",
+            )
+            mock_ha_api.chmod(mock_ha_api.stat().st_mode | stat.S_IEXEC)
+
+            res = subprocess.run([str(hook)], input=json.dumps({"invocationNum": 0, "lastUserInput": "/check"}), env=env_skills, capture_output=True, text=True, check=True)
+            out = json.loads(res.stdout)
+            self.assertEqual(out.get("terminationBehavior"), "terminate")
+            self.assertIn("0 errors, 0 warnings", out["injectSteps"][0]["systemMessage"]["systemMessage"])
+
+            res = subprocess.run([str(hook)], input=json.dumps({"invocationNum": 0, "lastUserInput": "/check bad"}), env=env_skills, capture_output=True, text=True, check=True)
+            out = json.loads(res.stdout)
+            self.assertEqual(out.get("terminationBehavior"), "")
+            self.assertIn("missing_include", out["injectSteps"][0]["systemMessage"]["systemMessage"])
+
+            # 9. /duplicates clean -> terminate; found -> inject_and_continue
+            res = subprocess.run([str(hook)], input=json.dumps({"invocationNum": 0, "lastUserInput": "/duplicates"}), env=env_skills, capture_output=True, text=True, check=True)
+            out = json.loads(res.stdout)
+            self.assertEqual(out.get("terminationBehavior"), "terminate")
+            self.assertIn("No duplicate or conflicting", out["injectSteps"][0]["systemMessage"]["systemMessage"])
+
+            res = subprocess.run([str(hook)], input=json.dumps({"invocationNum": 0, "lastUserInput": "/duplicates dups"}), env=env_skills, capture_output=True, text=True, check=True)
+            out = json.loads(res.stdout)
+            self.assertEqual(out.get("terminationBehavior"), "")
+            self.assertIn("duplicates_found", out["injectSteps"][0]["systemMessage"]["systemMessage"])
+
+    def test_existing_skills_use_modern_ha_2026_syntax(self):
+        auto_skill = (ADDON_DIR / "harness/skills/ha-automations/SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("sequence:", auto_skill)
+        self.assertNotIn("          actions:\n            - action:", auto_skill)
+
+        dash_skill = (ADDON_DIR / "harness/skills/ha-dashboards/SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("action: perform-action", dash_skill)
+        self.assertIn("perform_action: light.toggle", dash_skill)
+        self.assertNotIn("action: call-service", dash_skill)
+        self.assertIn("type: heading", dash_skill)
+        self.assertIn("do NOT overwrite `.storage/lovelace*`", dash_skill)
+
+        notify_skill = (ADDON_DIR / "harness/skills/ha-notifications/SKILL.md").read_text(encoding="utf-8")
+        self.assertNotIn("    platform: telegram", notify_skill)
+        self.assertNotIn("- platform: telegram", notify_skill)
+        self.assertIn("notify.send_message", notify_skill)
 
     def test_ttyd_run_and_tmux_configuration(self):
         ttyd_run = (ADDON_DIR / "rootfs/etc/services.d/ttyd/run").read_text(encoding="utf-8")

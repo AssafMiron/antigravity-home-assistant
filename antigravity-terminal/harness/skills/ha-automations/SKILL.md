@@ -51,14 +51,17 @@ awk -F'\t' -v k="<keyword>" '$1 ~ k || $3 ~ k' /tmp/ha_entity_cache.tsv
         - conditions:
             - condition: trigger
               id: "motion_on"
-          actions:
+          sequence:
             - action: light.turn_on
               target:
                 entity_id: light.hallway
+              data:
+                brightness_pct: 70
+                color_temp_kelvin: 2700  # HA 2026.3+: never use removed color_temp/kelvin
         - conditions:
             - condition: trigger
               id: "motion_off"
-          actions:
+          sequence:
             - action: light.turn_off
               target:
                 entity_id: light.hallway
@@ -98,22 +101,34 @@ awk -F'\t' -v k="<keyword>" '$1 ~ k || $3 ~ k' /tmp/ha_entity_cache.tsv
         - conditions:
             - condition: trigger
               id: "sunset"
-          actions:
+          sequence:
             - action: light.turn_on
               target:
                 entity_id: light.porch
         - conditions:
             - condition: trigger
               id: "night"
-          actions:
+          sequence:
             - action: light.turn_off
               target:
                 entity_id: light.porch
 ```
 
+> **Targeting & Triggers Note (HA 2026)**:
+> - Prefer `target:` with `area_id`, `floor_id`, or `label_id` over long entity lists (HA 2026.11+ also supports `exclude:` inside `target:`).
+> - Classic triggers (`trigger: state`) work on all versions. Purpose-specific triggers (`light.turned_on`, `zone.entered`, etc.) require HA **2026.7+** — always check `.HA_VERSION` or `ha-api version` first.
+> - Use `color_temp_kelvin` for light color temperature (`color_temp` mireds and `kelvin` were removed in HA 2026.3).
+
 ## Step 4: Validate and Hot-Reload
 Always validate and hot-reload immediately without restarting Core:
 ```bash
-ha-api check
+ha-api validate /homeassistant/automations.yaml  # offline HA 2026 check
+ha-api check                                      # live HA Core check (BypassSandbox: true)
 ha-api reload automations
 ```
+
+## Additional References
+Read on demand when the task requires them:
+- [automation_patterns.md](./references/automation_patterns.md) — trigger IDs, purpose-specific triggers (2026.7+), 2026.5–2026.7 renames, `target: exclude:` (2026.11+)
+- [blueprints.md](./references/blueprints.md) — blueprint schema, collapsed sections, conditional `visible:` inputs (2026.11+)
+- [ai-and-assist.md](./references/ai-and-assist.md) — `ai_task.generate_data`, `assist_satellite.*`, and built-in MCP Server (2026.10+)

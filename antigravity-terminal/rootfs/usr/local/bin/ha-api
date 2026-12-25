@@ -13,17 +13,45 @@ CACHE_TTL_SEC="${HA_CACHE_TTL:-120}"
 HA_CLI_BIN="${HA_CLI_BIN:-ha}"
 HA_CURL_BIN="${HA_CURL_BIN:-curl}"
 
-if [ -z "${SUPERVISOR_TOKEN}" ] && [ -f /etc/profile.d/antigravity-ha.sh ]; then
-    # shellcheck disable=SC1091
-    source /etc/profile.d/antigravity-ha.sh
-fi
+require_supervisor_token() {
+    if [ -z "${SUPERVISOR_TOKEN}" ] && [ -f /etc/profile.d/antigravity-ha.sh ]; then
+        # shellcheck disable=SC1091
+        source /etc/profile.d/antigravity-ha.sh
+    fi
+    if [ -z "${SUPERVISOR_TOKEN}" ]; then
+        echo "Error: SUPERVISOR_TOKEN is not set. Ensure homeassistant_api: true is enabled." >&2
+        exit 1
+    fi
+}
 
-if [ -z "${SUPERVISOR_TOKEN}" ]; then
-    echo "Error: SUPERVISOR_TOKEN is not set. Ensure homeassistant_api: true is enabled." >&2
-    exit 1
-fi
+find_config_dir() {
+    local conf="${HA_CONFIG_DIR:-/homeassistant}"
+    if [ ! -d "${conf}" ] && [ -d /config ]; then
+        conf="/config"
+    fi
+    printf '%s' "${conf}"
+}
+
+find_validators_dir() {
+    local script_dir
+    script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+    local cand
+    for cand in \
+        "${HA_VALIDATORS_DIR:-}" \
+        "/root/.gemini/config/scripts" \
+        "/opt/ha-agy-harness/scripts" \
+        "${script_dir}/../../../../harness/scripts"
+    do
+        if [ -n "${cand}" ] && [ -f "${cand}/validate_yaml.py" ]; then
+            printf '%s' "${cand}"
+            return 0
+        fi
+    done
+    return 1
+}
 
 auth_curl() {
+    require_supervisor_token
     curl -fsSL \
         -H "Authorization: Bearer ${SUPERVISOR_TOKEN}" \
         -H "Content-Type: application/json" \
@@ -58,6 +86,14 @@ refresh_cache_if_needed() {
     fi
 }
 
+emit_states_tsv() {
+    if [ -f "${CACHE_FILE}" ]; then
+        cat "${CACHE_FILE}"
+    else
+        auth_curl "${API_BASE}/states" | jq -r '.[] | "\(.entity_id)\t\(.state)\t\(.attributes.friendly_name // "")"'
+    fi
+}
+
 usage() {
     cat <<EOF
 Usage: ha-api <command> [arguments]
@@ -72,7 +108,13 @@ Commands:
   call <domain.service> ['json'] Call a Home Assistant service with JSON payload
   template '<jinja_template>'    Render a Home Assistant Jinja2 template against live state
   check                          Validate Home Assistant configuration via Core API
-  reload <target>                Reload config: automations | scripts | scenes | groups | themes | helpers | all
+  validate [path] [--flags]      Offline HA 2026 YAML & structure validation (no token/network needed)
+  validate-dashboard <f> [--s]   Offline Lovelace YAML or .storage/lovelace* validation
+  duplicates [path] [--verbose]  Offline duplicate/conflict finder for automations & scripts
+  areas                          Offline safe area summary (area_id, name, floor, entity count)
+  registry [scope]               Offline safe registry dump: areas | floors | labels | summary
+  version                        Show installed HA Core version and latest available version
+  reload <target>                Reload config: automations | scripts | scenes | groups | themes | helpers | templates | lovelace | all
   reload-entry <entry_id>        Reload a single config entry with HTTP status check
   logs [--tail N] [--level L]    Fetch and filter HA Core log (falls back to 'ha core logs' journal)
   error-log                      Alias for logs
@@ -84,6 +126,11 @@ Examples:
   ha-api toggle light.kitchen
   ha-api quick-call input_boolean.turn_on input_boolean.guest_mode
   ha-api states --compact light
+  ha-api validate /homeassistant --ha-version=2026.12
+  ha-api validate-dashboard /homeassistant/.storage/lovelace
+  ha-api duplicates /homeassistant
+  ha-api areas
+  ha-api version
   ha-api logs --tail 25 --level error
   ha-api cache refresh
 EOF
@@ -94,6 +141,7 @@ shift || true
 
 case "${CMD}" in
     toggle)
+        require_supervisor_token
         ENTITY="${1:?Error: entity_id required (e.g. ha-api toggle light.kitchen)}"
         DOMAIN="${ENTITY%%.*}"
         PAYLOAD=$(jq -n --arg ent "${ENTITY}" '{entity_id: $ent}')
@@ -121,6 +169,7 @@ case "${CMD}" in
         ;;
 
     quick-call)
+        require_supervisor_token
         TARGET="${1:?Error: domain.service required (e.g. ha-api quick-call light.turn_on light.living_room)}"
         ENTITY="${2:-}"
         DOMAIN="${TARGET%%.*}"
@@ -134,6 +183,7 @@ case "${CMD}" in
         ;;
 
     states)
+        require_supervisor_token
         COMPACT_MODE=0
         FILTER=""
         while [ "$#" -gt 0 ]; do
@@ -151,23 +201,17 @@ case "${CMD}" in
 
         refresh_cache_if_needed
 
-        if [ -f "${CACHE_FILE}" ]; then
-            DATA_SRC="cat ${CACHE_FILE}"
-        else
-            DATA_SRC="auth_curl ${API_BASE}/states | jq -r '.[] | \"\(.entity_id)\t\(.state)\t\(.attributes.friendly_name // \"\")\"'"
-        fi
-
         if [ "${COMPACT_MODE}" -eq 1 ]; then
             if [ -n "${FILTER}" ]; then
-                eval "${DATA_SRC}" | awk -F'\t' -v f="${FILTER}" '$1 ~ f || $3 ~ f { printf "%-40s %s\n", $1, $2 }'
+                emit_states_tsv | awk -F'\t' -v f="${FILTER}" '$1 ~ f || $3 ~ f { printf "%-40s %s\n", $1, $2 }'
             else
-                eval "${DATA_SRC}" | awk -F'\t' '{ printf "%-40s %s\n", $1, $2 }'
+                emit_states_tsv | awk -F'\t' '{ printf "%-40s %s\n", $1, $2 }'
             fi
         else
             if [ -n "${FILTER}" ]; then
-                eval "${DATA_SRC}" | awk -F'\t' -v f="${FILTER}" '$1 ~ f || $3 ~ f' | format_tsv
+                emit_states_tsv | awk -F'\t' -v f="${FILTER}" '$1 ~ f || $3 ~ f' | format_tsv
             else
-                eval "${DATA_SRC}" | format_tsv
+                emit_states_tsv | format_tsv
             fi
         fi
         ;;
@@ -178,6 +222,7 @@ case "${CMD}" in
         ;;
 
     entities)
+        require_supervisor_token
         DOMAIN="${1:-}"
         refresh_cache_if_needed
         if [ -f "${CACHE_FILE}" ]; then
@@ -219,8 +264,206 @@ case "${CMD}" in
         echo ""
         ;;
 
+    validate)
+        VAL_DIR=$(find_validators_dir) || {
+            echo "Error: HA validator scripts not found (set HA_VALIDATORS_DIR)." >&2
+            exit 1
+        }
+        TARGET=""
+        EXTRA_ARGS=()
+        while [ "$#" -gt 0 ]; do
+            case "$1" in
+                --*)
+                    EXTRA_ARGS+=("$1")
+                    shift
+                    ;;
+                *)
+                    if [ -z "${TARGET}" ]; then
+                        TARGET="$1"
+                    else
+                        EXTRA_ARGS+=("$1")
+                    fi
+                    shift
+                    ;;
+            esac
+        done
+        [ -z "${TARGET}" ] && TARGET="$(find_config_dir)"
+        if [ -f "${TARGET}" ]; then
+            python3 "${VAL_DIR}/validate_yaml.py" "${TARGET}" "${EXTRA_ARGS[@]}"
+        elif [ -d "${TARGET}" ]; then
+            VAL_JSON=""
+            VAL_RC=0
+            VAL_JSON=$(python3 "${VAL_DIR}/validate_yaml.py" "${TARGET}" --quiet "${EXTRA_ARGS[@]}") || VAL_RC=$?
+            CHK_JSON=""
+            CHK_RC=0
+            CHK_ARGS=()
+            for a in "${EXTRA_ARGS[@]}"; do
+                [ "${a}" = "--include-unloaded" ] && CHK_ARGS+=("${a}")
+            done
+            CHK_JSON=$(python3 "${VAL_DIR}/check_config.py" "${TARGET}" "${CHK_ARGS[@]}") || CHK_RC=$?
+            python3 -c '
+import json, sys
+def parse(s):
+    try:
+        return json.loads(s)
+    except Exception:
+        return {"error": s.strip()}
+y = parse(sys.argv[1])
+c = parse(sys.argv[2])
+print(json.dumps({"yaml": y, "structure": c}, indent=2, ensure_ascii=False))
+' "${VAL_JSON}" "${CHK_JSON}"
+            if [ "${VAL_RC}" -ne 0 ] || [ "${CHK_RC}" -ne 0 ]; then
+                exit 1
+            fi
+        else
+            echo "Error: Path not found: ${TARGET}" >&2
+            exit 1
+        fi
+        ;;
+
+    validate-dashboard)
+        VAL_DIR=$(find_validators_dir) || {
+            echo "Error: HA validator scripts not found (set HA_VALIDATORS_DIR)." >&2
+            exit 1
+        }
+        DASH_FILE="${1:?Error: dashboard file path required}"
+        shift || true
+        python3 "${VAL_DIR}/lovelace_validator.py" "${DASH_FILE}" "$@"
+        ;;
+
+    duplicates)
+        VAL_DIR=$(find_validators_dir) || {
+            echo "Error: HA validator scripts not found (set HA_VALIDATORS_DIR)." >&2
+            exit 1
+        }
+        TARGET=""
+        EXTRA_ARGS=()
+        while [ "$#" -gt 0 ]; do
+            case "$1" in
+                --*)
+                    EXTRA_ARGS+=("$1")
+                    shift
+                    ;;
+                *)
+                    if [ -z "${TARGET}" ]; then
+                        TARGET="$1"
+                    else
+                        EXTRA_ARGS+=("$1")
+                    fi
+                    shift
+                    ;;
+            esac
+        done
+        [ -z "${TARGET}" ] && TARGET="$(find_config_dir)"
+        python3 "${VAL_DIR}/find_duplicates.py" "${TARGET}" "${EXTRA_ARGS[@]}"
+        ;;
+
+    areas|registry)
+        SCOPE="areas"
+        if [ "${CMD}" = "registry" ]; then
+            SCOPE="${1:-summary}"
+        fi
+        HA_CONF="$(find_config_dir)"
+        HA_CONF="${HA_CONF}" REG_SCOPE="${SCOPE}" python3 - <<'PYEOF'
+import json
+import os
+import pathlib
+import sys
+
+ha_conf = pathlib.Path(os.environ.get("HA_CONF", "/homeassistant"))
+scope = os.environ.get("REG_SCOPE", "areas")
+storage = ha_conf / ".storage"
+
+def load_list(filename, key):
+    p = storage / filename
+    if not p.is_file():
+        return []
+    try:
+        with p.open("r", encoding="utf-8") as fh:
+            return json.load(fh).get("data", {}).get(key, [])
+    except Exception:
+        return []
+
+floors = {str(f.get("floor_id")): str(f.get("name", "")) for f in load_list("core.floor_registry", "floors") if f.get("floor_id")}
+areas = load_list("core.area_registry", "areas")
+labels = load_list("core.label_registry", "labels")
+entities = load_list("core.entity_registry", "entities")
+
+area_counts = {}
+label_counts = {}
+for ent in entities:
+    aid = ent.get("area_id")
+    if aid:
+        area_counts[aid] = area_counts.get(aid, 0) + 1
+    for lid in ent.get("labels") or []:
+        label_counts[lid] = label_counts.get(lid, 0) + 1
+
+if scope == "areas":
+    if not areas:
+        print("No areas found in core.area_registry.")
+        sys.exit(0)
+    print("area_id\tname\tfloor\tentities")
+    for a in sorted(areas, key=lambda x: str(x.get("id", ""))):
+        aid = str(a.get("id", ""))
+        name = str(a.get("name", ""))
+        floor = floors.get(str(a.get("floor_id", "")), "")
+        print(f"{aid}\t{name}\t{floor}\t{area_counts.get(aid, 0)}")
+elif scope == "floors":
+    if not floors:
+        print("No floors found in core.floor_registry.")
+        sys.exit(0)
+    print("floor_id\tname")
+    for fid, fname in sorted(floors.items()):
+        print(f"{fid}\t{fname}")
+elif scope == "labels":
+    if not labels:
+        print("No labels found in core.label_registry.")
+        sys.exit(0)
+    print("label_id\tname\tentities")
+    for lbl in sorted(labels, key=lambda x: str(x.get("label_id", ""))):
+        lid = str(lbl.get("label_id", ""))
+        name = str(lbl.get("name", ""))
+        print(f"{lid}\t{name}\t{label_counts.get(lid, 0)}")
+elif scope == "summary":
+    print(f"areas={len(areas)} floors={len(floors)} labels={len(labels)} entities={len(entities)}")
+    if areas:
+        print("area_id\tname\tfloor\tentities")
+        for a in sorted(areas, key=lambda x: str(x.get("id", ""))):
+            aid = str(a.get("id", ""))
+            name = str(a.get("name", ""))
+            floor = floors.get(str(a.get("floor_id", "")), "")
+            print(f"{aid}\t{name}\t{floor}\t{area_counts.get(aid, 0)}")
+else:
+    print(f"Unknown registry scope '{scope}'. Use: areas, floors, labels, or summary.", file=sys.stderr)
+    sys.exit(1)
+PYEOF
+        ;;
+
     check)
         auth_curl -X POST "${API_BASE}/config/core/check_config" | jq .
+        ;;
+
+    version)
+        HA_CONF="$(find_config_dir)"
+        INSTALLED="unknown"
+        LATEST="unknown"
+        if [ -f "${HA_CONF}/.HA_VERSION" ]; then
+            INSTALLED=$(tr -d '[:space:]' < "${HA_CONF}/.HA_VERSION" 2>/dev/null || echo "unknown")
+        fi
+        if { [ "${INSTALLED}" = "unknown" ] || [ -z "${INSTALLED}" ]; } && [ -n "${SUPERVISOR_TOKEN}" ]; then
+            INSTALLED=$(auth_curl "${API_BASE}/config" 2>/dev/null | jq -r '.version // "unknown"' 2>/dev/null || echo "unknown")
+        fi
+        if command -v "${HA_CLI_BIN}" >/dev/null 2>&1; then
+            CORE_INFO=$("${HA_CLI_BIN}" core info 2>/dev/null || true)
+            if [ -n "${CORE_INFO}" ]; then
+                CLI_VER=$(printf '%s\n' "${CORE_INFO}" | awk -F': *' '/^version:/{print $2; exit}' | tr -d '[:space:]')
+                CLI_LATEST=$(printf '%s\n' "${CORE_INFO}" | awk -F': *' '/^version_latest:/{print $2; exit}' | tr -d '[:space:]')
+                [ -n "${CLI_VER}" ] && [ "${INSTALLED}" = "unknown" ] && INSTALLED="${CLI_VER}"
+                [ -n "${CLI_LATEST}" ] && LATEST="${CLI_LATEST}"
+            fi
+        fi
+        echo "installed=${INSTALLED}"
+        echo "latest=${LATEST}"
         ;;
 
     reload)
@@ -241,25 +484,36 @@ case "${CMD}" in
             themes|theme)
                 auth_curl -X POST "${API_BASE}/services/frontend/reload_themes" | jq -c .
                 ;;
-            helpers|helper|input_boolean|input_number|input_select|input_text|input_datetime|timer|counter)
-                auth_curl -X POST "${API_BASE}/services/input_boolean/reload" 2>/dev/null || true
-                auth_curl -X POST "${API_BASE}/services/input_number/reload" 2>/dev/null || true
-                auth_curl -X POST "${API_BASE}/services/input_select/reload" 2>/dev/null || true
-                auth_curl -X POST "${API_BASE}/services/input_text/reload" 2>/dev/null || true
-                auth_curl -X POST "${API_BASE}/services/timer/reload" 2>/dev/null || true
+            templates|template)
+                auth_curl -X POST "${API_BASE}/services/template/reload" | jq -c .
+                ;;
+            lovelace|resources)
+                auth_curl -X POST "${API_BASE}/services/lovelace/reload_resources" | jq -c .
+                ;;
+            helpers|helper|input_boolean|input_number|input_select|input_text|input_datetime|input_button|timer|counter|schedule)
+                auth_curl -X POST "${API_BASE}/services/input_boolean/reload" >/dev/null 2>&1 || true
+                auth_curl -X POST "${API_BASE}/services/input_number/reload" >/dev/null 2>&1 || true
+                auth_curl -X POST "${API_BASE}/services/input_select/reload" >/dev/null 2>&1 || true
+                auth_curl -X POST "${API_BASE}/services/input_text/reload" >/dev/null 2>&1 || true
+                auth_curl -X POST "${API_BASE}/services/input_datetime/reload" >/dev/null 2>&1 || true
+                auth_curl -X POST "${API_BASE}/services/input_button/reload" >/dev/null 2>&1 || true
+                auth_curl -X POST "${API_BASE}/services/timer/reload" >/dev/null 2>&1 || true
+                auth_curl -X POST "${API_BASE}/services/counter/reload" >/dev/null 2>&1 || true
+                auth_curl -X POST "${API_BASE}/services/schedule/reload" >/dev/null 2>&1 || true
                 echo '{"status": "helpers_reloaded"}'
                 ;;
             all)
                 auth_curl -X POST "${API_BASE}/services/homeassistant/reload_all" | jq -c .
                 ;;
             *)
-                echo "Unknown reload target '${TARGET}'. Use: automations, scripts, scenes, groups, themes, helpers, or all." >&2
+                echo "Unknown reload target '${TARGET}'. Use: automations, scripts, scenes, groups, themes, helpers, templates, lovelace, or all." >&2
                 exit 1
                 ;;
         esac
         ;;
 
     reload-entry)
+        require_supervisor_token
         ENTRY_ID="${1:?Error: entry_id required (e.g. ha-api reload-entry 01JABC...)}"
         PAYLOAD=$(jq -n --arg id "${ENTRY_ID}" '{entry_id: $id}')
         RESPONSE=$(
@@ -280,6 +534,7 @@ case "${CMD}" in
         ;;
 
     error-log|logs)
+        require_supervisor_token
         TAIL_LINES=30
         FILTER_LEVEL=""
         while [ "$#" -gt 0 ]; do
@@ -319,6 +574,7 @@ case "${CMD}" in
         ;;
 
     cache)
+        require_supervisor_token
         ACTION="${1:-show}"
         case "${ACTION}" in
             refresh)

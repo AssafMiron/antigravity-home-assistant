@@ -35,27 +35,24 @@ ha-api call notify.notify '{"message": "Garage door has been open for 15 minutes
 
 ---
 
-## 2. Setting Up Telegram Integration in YAML
-When setting up Telegram for the first time, add this to `/homeassistant/configuration.yaml`:
+## 2. Setting Up Telegram Integration (HA 2026.11+)
+> **Important**: Legacy `notify:` entries using `platform: telegram` were **removed in Home Assistant 2026.11**. Configure Telegram through the UI integration instead:
+> 1. Go to **Settings → Devices & services → Add integration → Telegram bot** and enter your bot token and allowed chat IDs.
+> 2. Home Assistant automatically creates **Telegram bot `notify.*` entities** (and supports the `telegram_bot.send_message` / `telegram_bot.send_photo` actions).
+> 3. Run `ha-api entities notify` or `ha-api services notify` to verify your exact target entity/action ID before writing automations.
 
+For existing YAML-only setups or sending via the integration action:
 ```yaml
-telegram_bot:
-  - platform: polling
-    api_key: !secret telegram_bot_token
-    allowed_chat_ids:
-      - !secret telegram_chat_id
-
-notify:
-  - name: telegram
-    platform: telegram
-    chat_id: !secret telegram_chat_id
+actions:
+  - action: notify.send_message
+    target:
+      entity_id: notify.telegram_bot_my_chat
+    data:
+      title: "HA Alert"
+      message: "Hello from Home Assistant!"
 ```
 
-Add the tokens securely in `/homeassistant/secrets.yaml`:
-```yaml
-telegram_bot_token: "YOUR_TELEGRAM_BOT_API_KEY"
-telegram_chat_id: 123456789
-```
+Never hardcode bot tokens or chat IDs in YAML or print values from `/homeassistant/secrets.yaml`.
 
 ---
 
