@@ -158,6 +158,8 @@ class TestAddonManifests(unittest.TestCase):
         self.assertIn("/usr/local/bin/agy-entrypoint", dockerfile)
         self.assertIn("/usr/local/bin/agy-select-model", dockerfile)
         self.assertIn("/usr/local/bin/ha-api", dockerfile)
+        self.assertIn("/opt/ha-agy-harness/hooks/*.py", dockerfile)
+        self.assertIn("/opt/ha-agy-harness/scripts/*.py", dockerfile)
         self.assertIn("bsdextrautils", dockerfile)
         self.assertIn("WORKDIR /homeassistant", dockerfile)
 
@@ -176,6 +178,7 @@ class TestAddonManifests(unittest.TestCase):
             "user_prompt_router.sh",
             "pre_edit_backup.sh",
             "post_edit_check.sh",
+            "post_edit_validate.py",
         ):
             script_path = ADDON_DIR / "harness" / "hooks" / script_name
             self.assertTrue(script_path.is_file(), f"Missing hook script: {script_name}")
@@ -183,6 +186,18 @@ class TestAddonManifests(unittest.TestCase):
                 os.access(script_path, os.X_OK),
                 f"Hook script must be executable: {script_name}",
             )
+
+        scripts_dir = ADDON_DIR / "harness" / "scripts"
+        for validator_name in (
+            "ha_yaml.py",
+            "validate_yaml.py",
+            "lovelace_validator.py",
+            "check_config.py",
+            "find_duplicates.py",
+        ):
+            v_path = scripts_dir / validator_name
+            self.assertTrue(v_path.is_file(), f"Missing validator script: {validator_name}")
+            self.assertTrue(os.access(v_path, os.X_OK), f"Validator must be executable: {validator_name}")
 
     def test_harness_skills_frontmatter(self):
         skills_dir = ADDON_DIR / "harness" / "skills"

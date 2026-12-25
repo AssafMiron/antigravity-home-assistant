@@ -29,6 +29,9 @@ jobs:
           sudo apt-get update && sudo apt-get install -y --no-install-recommends jq bsdmainutils
           pip install pyyaml
 
+      - name: Validate Python syntax
+        run: python3 -m py_compile antigravity-terminal/harness/scripts/*.py antigravity-terminal/harness/hooks/*.py
+
       - name: Validate JavaScript syntax
         run: |
           node --check antigravity-terminal/rootfs/usr/share/ttyd/agy-ttyd-helper.js

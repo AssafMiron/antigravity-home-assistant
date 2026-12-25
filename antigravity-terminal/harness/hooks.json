@@ -39,7 +39,7 @@
           {
             "type": "command",
             "command": "/root/.gemini/config/hooks/post_edit_check.sh",
-            "timeout": 15
+            "timeout": 20
           }
         ]
       }
