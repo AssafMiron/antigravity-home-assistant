@@ -135,6 +135,7 @@ set -g allow-passthrough on
 set -as terminal-features ',*:clipboard'
 set -ag terminal-overrides ',*:Ms=\E]52;%p1%s;%p2%s\007'
 set -g history-limit 50000
+set -g window-size latest
 set -g default-terminal "tmux-256color"
 set -sg escape-time 10
 
@@ -168,8 +169,8 @@ bind -T copy-mode-vi User3 send-keys -X cancel \; refresh-client
 
 set -g status-bg "#1a73e8"
 set -g status-fg "#ffffff"
-set -g status-left "#{?#{<:#{client_width},70}, [AGY] , [Antigravity HA] }"
-set -g status-left-length 20
+set -g status-left "#{?#{<:#{client_width},70}, [#{=14:session_name}] , [Antigravity: #S] }"
+set -g status-left-length 36
 set -g status-right-length 45
 set -g status-right "#{?pane_in_mode,#[bg=#f0883e fg=#0f1419 bold] SCROLL #[default] ,}#{?#{<:#{client_width},70},%H:%M ,${WORK_DIR_VAL} | %H:%M }"
 EOF

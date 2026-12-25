@@ -4,12 +4,14 @@
 # Uses SUPERVISOR_TOKEN to query states, entities, services, config, and logs.
 # Includes local TSV caching and compact modes to minimize token usage.
 # ==============================================================================
-set -e
+set -eo pipefail
 
 API_BASE="${HA_API_BASE:-http://supervisor/core/api}"
 SUP_BASE="${HA_SUP_BASE:-http://supervisor}"
 CACHE_FILE="${HA_CACHE_FILE:-/tmp/ha_entity_cache.tsv}"
 CACHE_TTL_SEC="${HA_CACHE_TTL:-120}"
+HA_CLI_BIN="${HA_CLI_BIN:-ha}"
+HA_CURL_BIN="${HA_CURL_BIN:-curl}"
 
 if [ -z "${SUPERVISOR_TOKEN}" ] && [ -f /etc/profile.d/antigravity-ha.sh ]; then
     # shellcheck disable=SC1091
@@ -71,7 +73,8 @@ Commands:
   template '<jinja_template>'    Render a Home Assistant Jinja2 template against live state
   check                          Validate Home Assistant configuration via Core API
   reload <target>                Reload config: automations | scripts | scenes | groups | themes | helpers | all
-  logs [--tail N] [--level L]    Fetch and filter Home Assistant Core error log (default: 30 lines)
+  reload-entry <entry_id>        Reload a single config entry with HTTP status check
+  logs [--tail N] [--level L]    Fetch and filter HA Core log (falls back to 'ha core logs' journal)
   error-log                      Alias for logs
   dashboards                     List Lovelace dashboards and views
   cache [refresh|show]           Inspect or update local entity cache (/tmp/ha_entity_cache.tsv)
@@ -256,6 +259,26 @@ case "${CMD}" in
         esac
         ;;
 
+    reload-entry)
+        ENTRY_ID="${1:?Error: entry_id required (e.g. ha-api reload-entry 01JABC...)}"
+        PAYLOAD=$(jq -n --arg id "${ENTRY_ID}" '{entry_id: $id}')
+        RESPONSE=$(
+            "${HA_CURL_BIN}" -sS -w $'\n%{http_code}' --max-time 15 -X POST \
+                -H "Authorization: Bearer ${SUPERVISOR_TOKEN}" \
+                -H "Content-Type: application/json" \
+                -d "${PAYLOAD}" \
+                "${API_BASE}/services/homeassistant/reload_config_entry"
+        )
+        HTTP_CODE=$(printf '%s\n' "${RESPONSE}" | tail -n 1)
+        BODY=$(printf '%s\n' "${RESPONSE}" | sed '$d')
+        echo "HTTP ${HTTP_CODE}"
+        if [[ ! "${HTTP_CODE}" =~ ^2[0-9][0-9]$ ]]; then
+            [ -n "${BODY}" ] && printf '%s\n' "${BODY}" >&2
+            exit 1
+        fi
+        [ -n "${BODY}" ] && printf '%s\n' "${BODY}"
+        ;;
+
     error-log|logs)
         TAIL_LINES=30
         FILTER_LEVEL=""
@@ -276,10 +299,14 @@ case "${CMD}" in
         done
 
         LOG_CONTENT=$(auth_curl "${API_BASE}/error_log" 2>/dev/null || true)
+        # HAOS 2026.12+ defaults to systemd journal (duplicate_log_file: false), where /error_log may return empty
+        if [ -z "$(printf '%s' "${LOG_CONTENT}" | tr -d '[:space:]')" ] && command -v "${HA_CLI_BIN}" >/dev/null 2>&1; then
+            LOG_CONTENT=$("${HA_CLI_BIN}" core logs 2>&1 || true)
+        fi
         if [ -n "${FILTER_LEVEL}" ]; then
-            echo "${LOG_CONTENT}" | grep -i "${FILTER_LEVEL}" | tail -n "${TAIL_LINES}"
+            printf '%s\n' "${LOG_CONTENT}" | grep -i "${FILTER_LEVEL}" | tail -n "${TAIL_LINES}" || true
         else
-            echo "${LOG_CONTENT}" | tail -n "${TAIL_LINES}"
+            printf '%s\n' "${LOG_CONTENT}" | tail -n "${TAIL_LINES}" || true
         fi
         ;;
 

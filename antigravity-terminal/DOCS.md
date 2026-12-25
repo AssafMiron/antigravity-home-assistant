@@ -23,8 +23,8 @@
 | `use_tmux` | `true` | Keep your terminal session persistent in `tmux` so closing or refreshing the browser tab does not interrupt Antigravity. |
 | `working_directory` | `/homeassistant` | Default directory where the terminal and Antigravity start. |
 | `execution_mode` | `default` | Initial execution mode (`default`, `accept-edits`, `auto`, or `plan`). Press `Shift+Tab` inside `agy` to cycle modes anytime. |
-| `default_model` | `cheapest` | Model selection policy for `agy`: `cheapest` automatically picks the lowest-cost available model (e.g., Lite / Hydrogen / Flash) and heals retired models; `default` leaves `agy` unchanged; or specify an explicit model name. |
-| `default_effort` | `low` | Default reasoning effort level for `agy` (`low`, `medium`, `high`, `xhigh`, or `default`). `low` keeps routine smart-home commands fast and economical. |
+| `default_model` | `cheapest` | Model selection policy for `agy`: `cheapest` automatically picks the lowest-cost available model (e.g., Lite / Gemini Helium / Hydrogen / Flash) and heals retired models; `default` leaves `agy` unchanged; or specify an explicit model name/ID (base names like `gemini-helium` automatically pair with `default_effort`). |
+| `default_effort` | `low` | Default reasoning effort level for `agy` (`low`, `medium`, `high`, `xhigh`, or `default`). `low` keeps routine smart-home commands fast and economical (falling back to `medium` if `low` isn't available for the selected model). |
 | `enable_safety_hooks` | `true` | Enable Home Assistant lifecycle hooks (`SessionStart` context injection + `PreToolUse` YAML backup & registry protection). |
 | `auto_backup_before_edit` | `true` | Automatically save timestamped backups of modified files under `/data/backups/YYYY-MM-DD/`. |
 | `gemini_api_key` | `""` | Optional Google AI Studio API key (`GEMINI_API_KEY`). Leave empty for interactive OAuth login. |
@@ -77,6 +77,16 @@ Inside the `agy` CLI, use these shortcuts or prompt patterns for immediate, low-
 - `/reload`: Hot-reloads automations, scripts, scenes, and helpers.
 
 To reduce token costs by up to 70-80%, the add-on defaults to `default_model: cheapest` and `default_effort: low`, automatically selecting the lowest-cost available model at startup (and self-healing if a previously selected model is retired). Only escalate to larger models or higher effort for intricate blueprints or complex Jinja2 architecture.
+
+## Multiple Sessions
+
+When `use_tmux` is enabled (the default), a **Session Tab Bar** appears at the top of the terminal so you can run multiple independent, persistent Antigravity (`agy`) sessions side by side:
+
+- **Create (`+ New`)**: Starts a new persistent `tmux` session running `agy` (`session-2`, `session-3`, etc.) and switches straight into it. Every new session automatically inherits your configured `default_model` / `default_effort` policy and mobile scroll controls.
+- **Switch Independently**: Click or tap any tab to switch sessions. Different browser tabs and devices (desktop, phone, tablet) can view different sessions simultaneously, and each browser remembers and reconnects to its last-used session (defaulting to `antigravity`).
+- **Rename (`✎` or double-click a tab)**: Give sessions descriptive names such as `dashboards`, `automations`, or `diagnostics`.
+- **Close (`×`)**: Terminates a session after confirmation while leaving all other sessions running untouched.
+- **Live Sync**: Active sessions sync automatically across all open devices every few seconds.
 
 ## Scrolling & Mobile Terminal Controls
 
