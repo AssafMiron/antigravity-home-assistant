@@ -9,18 +9,25 @@ set -e
 # Read hook input from stdin
 HOOK_INPUT=$(cat)
 
+# Only inspect the first model invocation of a turn (avoid running on every tool round-trip)
+INVOCATION_NUM=$(echo "${HOOK_INPUT}" | jq -r '.invocationNum // 0' 2>/dev/null || echo 0)
+if [ "${INVOCATION_NUM}" != "0" ]; then
+    echo '{"terminationBehavior": ""}'
+    exit 0
+fi
+
 if [ -f /etc/profile.d/antigravity-ha.sh ]; then
     # shellcheck disable=SC1091
     source /etc/profile.d/antigravity-ha.sh 2>/dev/null || true
 fi
 
-TRANSCRIPT_PATH=$(echo "${HOOK_INPUT}" | jq -r '.transcriptPath // empty')
-
-# Find the latest user input from transcript if available
-USER_PROMPT=""
-if [ -n "${TRANSCRIPT_PATH}" ] && [ -f "${TRANSCRIPT_PATH}" ]; then
-    # Extract the content of the most recent USER_INPUT line
-    USER_PROMPT=$(grep -F 'USER_INPUT' "${TRANSCRIPT_PATH}" 2>/dev/null | tail -n 1 | jq -r '.content // ""' 2>/dev/null || true)
+# Prefer .lastUserInput directly from stdin JSON; fall back to transcriptPath only if absent
+USER_PROMPT=$(echo "${HOOK_INPUT}" | jq -r '.lastUserInput // empty' 2>/dev/null || true)
+if [ -z "${USER_PROMPT}" ]; then
+    TRANSCRIPT_PATH=$(echo "${HOOK_INPUT}" | jq -r '.transcriptPath // empty' 2>/dev/null || true)
+    if [ -n "${TRANSCRIPT_PATH}" ] && [ -f "${TRANSCRIPT_PATH}" ]; then
+        USER_PROMPT=$(grep -F 'USER_INPUT' "${TRANSCRIPT_PATH}" 2>/dev/null | tail -n 1 | jq -r '.content // ""' 2>/dev/null || true)
+    fi
 fi
 
 # Clean <USER_REQUEST> tags if present
@@ -102,7 +109,11 @@ if [[ "${CLEAN_PROMPT}" =~ ^/(status)([[:space:]]+([a-zA-Z0-9_\.]+))?$ ]] || [[ 
     FILTER="${BASH_REMATCH[2]:-}"
     FILTER=$(echo "${FILTER}" | xargs)
     if command -v ha-api >/dev/null 2>&1; then
-        RES=$(ha-api states --compact ${FILTER} 2>&1 | head -n 25 || echo "No entities found")
+        if [ -n "${FILTER}" ]; then
+            RES=$(ha-api states --compact "${FILTER}" 2>&1 | head -n 25 || echo "No entities found")
+        else
+            RES=$(ha-api states --compact 2>&1 | head -n 25 || echo "No entities found")
+        fi
     else
         RES="Status query executed for ${FILTER}"
     fi

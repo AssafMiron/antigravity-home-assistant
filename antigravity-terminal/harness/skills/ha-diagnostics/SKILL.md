@@ -13,8 +13,9 @@ This skill provides ultra-targeted diagnostics to identify and resolve Home Assi
 
 ## Golden Rules for Efficient Diagnostics
 1. **Never fetch raw full logs or full state tables**: Always filter and tail (`tail -n 40`).
-2. **Check host network & add-ons first on mass outages**: When multiple integrations are simultaneously `unavailable` (e.g., after a power outage or reboot), check `ha network info` and `ha addons` before debugging individual integrations.
-3. **Never print credentials from `.storage/core.config_entries`**: Extract only safe metadata (`entry_id`, `domain`, `title`, `disabled_by`, `source`).
+2. **Check Settings → Repairs first**: Deprecations, YAML imported into the UI, removed keys, and broken entity references are usually listed there with the exact file and suggested fix.
+3. **Check host network & apps (add-ons) first on mass outages**: When multiple integrations are simultaneously `unavailable` (e.g., after a power outage or reboot), check `ha network info` and `ha apps` (or `ha addons` on older Supervisor) before debugging individual integrations.
+4. **Never print credentials from `.storage/core.config_entries`**: Extract only safe metadata (`entry_id`, `domain`, `title`, `disabled_by`, `source`).
 
 ---
 
@@ -41,6 +42,19 @@ ha dns logs 2>&1 | tail -n 20
 
 # Validate YAML configuration:
 ha-api check
+
+# Note on HA 2026.9-2026.10+ validation messages (Probatio engine):
+# Error wording differs from older voluptuous messages ("extra keys not allowed").
+# Errors now report paths relative to the config folder and often suggest the fix directly.
+
+# Temporarily increase debug logging at runtime without restarting Core:
+ha-api call logger.set_level '{"homeassistant.components.mqtt": "debug"}'
+```
+
+To retain more automation execution traces while debugging (default is 5), add to an automation:
+```yaml
+trace:
+  stored_traces: 20
 ```
 
 ---
@@ -53,8 +67,9 @@ When many integrations (15+) fail at once — especially with `[Errno 101] Netwo
 # 1. Verify primary interface has BOTH IPv4 and IPv6 (not IPv6-only) and host_internet: true
 ha network info | head -n 45
 
-# 2. Check installed add-ons (e.g., Matter Server, MQTT, Zigbee2MQTT) are started
-ha addons --raw-json | jq -r '.data.addons[] | "\(.slug)\t\(.state)\t\(.name)"'
+# 2. Check installed apps/add-ons (e.g., Matter Server, MQTT, Zigbee2MQTT) are started
+# (`ha apps` replaced `ha addons` in HA 2026.10+; fallback keeps older Supervisor working)
+(ha apps --raw-json 2>/dev/null || ha addons --raw-json) | jq -r '.data.addons[]? // .data.apps[]? | "\(.slug)\t\(.state)\t\(.name)"'
 
 # 3. Check Supervisor resolution issues
 ha resolution info | grep -A 20 "issues:"

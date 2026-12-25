@@ -167,10 +167,16 @@ class TestAddonManifests(unittest.TestCase):
         hooks_data = json.loads(hooks_json_path.read_text(encoding="utf-8"))
 
         self.assertIn("ha-session-context", hooks_data)
+        self.assertIn("ha-prompt-router", hooks_data)
         self.assertIn("ha-pre-edit-safety", hooks_data)
         self.assertIn("ha-post-edit-validate", hooks_data)
 
-        for script_name in ("session_start.sh", "pre_edit_backup.sh", "post_edit_check.sh"):
+        for script_name in (
+            "session_start.sh",
+            "user_prompt_router.sh",
+            "pre_edit_backup.sh",
+            "post_edit_check.sh",
+        ):
             script_path = ADDON_DIR / "harness" / "hooks" / script_name
             self.assertTrue(script_path.is_file(), f"Missing hook script: {script_name}")
             self.assertTrue(
