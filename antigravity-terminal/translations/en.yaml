@@ -16,10 +16,10 @@ configuration:
     description: Initial execution mode for Antigravity (`default`, `accept-edits`, `auto`, or `plan`). You can also toggle modes anytime with Shift+Tab.
   default_model:
     name: Default Model
-    description: Default model policy for `agy`. Use `cheapest` (recommended) to automatically pick the lowest-cost available model (e.g., Gemini 4 Hydrogen / Flash / Lite) and heal if old models are retired, `default` to leave `agy` unchanged, or an explicit model name.
+    description: Default model policy for `agy`. Use `cheapest` (recommended) to automatically pick the lowest-cost available model (e.g., Gemini Helium / Hydrogen / Flash / Lite) and heal if old models are retired, `default` to leave `agy` unchanged, or an explicit model name/ID.
   default_effort:
     name: Default Reasoning Effort
-    description: Default reasoning effort level passed to `agy` (`low`, `medium`, `high`, `xhigh`, or `default`). `low` keeps everyday Home Assistant tasks fast and economical.
+    description: Default reasoning effort level passed to `agy` (`low`, `medium`, `high`, `xhigh`, or `default`). `low` keeps everyday Home Assistant tasks fast and economical (falling back to `medium` if `low` isn't available for the selected model).
   enable_safety_hooks:
     name: Enable Home Assistant Safety Hooks
     description: Enable pre-edit and post-edit hooks that protect secrets, back up modified YAML files, and validate configuration with `ha core check`.

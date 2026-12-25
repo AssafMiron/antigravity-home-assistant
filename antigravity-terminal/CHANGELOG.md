@@ -10,6 +10,10 @@
 - **Full `v1.0.6` Scroll Stability & Cheapest-Model Compatibility**:
   - Preserved `rendererType=canvas`, `scrollback=1000` (in `tmux` mode) / `50000` (direct mode), throttled mobile wheel events, deferred keyboard dismiss, `visualViewport` resize debounce, `⟳` Redraw button, `tmux-256color`, and `escape-time 10` across every session, and tuned session-bar resize triggering to avoid resize storms or stale canvas frames.
   - Preserved `agy-select-model` inside `agy-entrypoint` so every newly spawned session automatically inherits the configured `default_model` / `default_effort` policy (`cheapest` / `low` by default).
+- **Fixed `agy-select-model` & Effort Flag Compatibility (Antigravity CLI `1.6.2+`)**:
+  - Updated `agy models` parser to handle tab-separated `<slug>\t<Display Label>` lines (stripping ANSI/spinner output) and hyphenated effort suffixes (`-low`, `-medium`, `-high`, `-xhigh`), preferring **Gemini Helium** ahead of Hydrogen and falling back to `medium` (never `high`) when `low` isn't available for the cheapest model.
+  - Saved the exact display label (e.g., `"Gemini Helium (Low)"`) to `settings.json["model"]` and removed legacy unsupported `"effort"` keys so `agy` no longer warns `"is no longer available"` and falls back to `Gemini Neon (High)`.
+  - Updated `agy-entrypoint` to call `agy-select-model --sync-settings --print-fields` once and omit conflicting `--effort` flags when the selected `--model` slug already encodes its effort level; increased `agy models` timeout from `5s` to `12s`.
 - **Security & Robustness Hardening**:
   - Enforced exact `tmux` target matching (`=name`) in `agy-session-proxy`, `agy-entrypoint`, `agy-login-url`, and `login-url-watcher` to prevent prefix-matching and TOCTOU bugs.
   - Added a configurable concurrent session cap (`AGY_MAX_SESSIONS`, default `10`) in both `agy-session-proxy` (`429`) and `agy-entrypoint`.

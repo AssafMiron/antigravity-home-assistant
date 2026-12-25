@@ -23,8 +23,8 @@
 | `use_tmux` | `true` | Keep your terminal session persistent in `tmux` so closing or refreshing the browser tab does not interrupt Antigravity. |
 | `working_directory` | `/homeassistant` | Default directory where the terminal and Antigravity start. |
 | `execution_mode` | `default` | Initial execution mode (`default`, `accept-edits`, `auto`, or `plan`). Press `Shift+Tab` inside `agy` to cycle modes anytime. |
-| `default_model` | `cheapest` | Model selection policy for `agy`: `cheapest` automatically picks the lowest-cost available model (e.g., Lite / Hydrogen / Flash) and heals retired models; `default` leaves `agy` unchanged; or specify an explicit model name. |
-| `default_effort` | `low` | Default reasoning effort level for `agy` (`low`, `medium`, `high`, `xhigh`, or `default`). `low` keeps routine smart-home commands fast and economical. |
+| `default_model` | `cheapest` | Model selection policy for `agy`: `cheapest` automatically picks the lowest-cost available model (e.g., Lite / Gemini Helium / Hydrogen / Flash) and heals retired models; `default` leaves `agy` unchanged; or specify an explicit model name/ID (base names like `gemini-helium` automatically pair with `default_effort`). |
+| `default_effort` | `low` | Default reasoning effort level for `agy` (`low`, `medium`, `high`, `xhigh`, or `default`). `low` keeps routine smart-home commands fast and economical (falling back to `medium` if `low` isn't available for the selected model). |
 | `enable_safety_hooks` | `true` | Enable Home Assistant lifecycle hooks (`SessionStart` context injection + `PreToolUse` YAML backup & registry protection). |
 | `auto_backup_before_edit` | `true` | Automatically save timestamped backups of modified files under `/data/backups/YYYY-MM-DD/`. |
 | `gemini_api_key` | `""` | Optional Google AI Studio API key (`GEMINI_API_KEY`). Leave empty for interactive OAuth login. |

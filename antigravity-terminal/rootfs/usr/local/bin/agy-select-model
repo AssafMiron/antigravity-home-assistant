@@ -1,18 +1,21 @@
 #!/usr/bin/env bash
 # ==============================================================================
 # agy-select-model — Dynamically selects the cheapest available Antigravity CLI
-# (`agy`) model and low effort level, syncing ~/.gemini/antigravity-cli/settings.json
-# so retired/deprecated models never silently fall back to expensive defaults.
+# (`agy`) model and preferred effort level (default: low, falling back to
+# medium when low isn't published for a model), syncing the exact display label
+# expected by `agy` into ~/.gemini/antigravity-cli/settings.json.
 # ==============================================================================
 set -eo pipefail
 
 SYNC_SETTINGS=false
 PRINT_MODEL=false
+PRINT_FIELDS=false
 
 for arg in "$@"; do
     case "${arg}" in
         --sync-settings) SYNC_SETTINGS=true ;;
         --print-model) PRINT_MODEL=true ;;
+        --print-fields) PRINT_FIELDS=true ;;
     esac
 done
 
@@ -29,7 +32,7 @@ if [ -n "${MODELS_FILE}" ]; then
     fi
 elif command -v "${AGY_BIN}" >/dev/null 2>&1; then
     if command -v timeout >/dev/null 2>&1; then
-        RAW_MODELS="$(timeout 5 "${AGY_BIN}" models </dev/null 2>/dev/null || true)"
+        RAW_MODELS="$(timeout 12 "${AGY_BIN}" models </dev/null 2>/dev/null || true)"
     else
         RAW_MODELS="$("${AGY_BIN}" models </dev/null 2>/dev/null || true)"
     fi
@@ -41,6 +44,7 @@ DEFAULT_EFFORT="${DEFAULT_EFFORT}" \
 SETTINGS_FILE="${SETTINGS_FILE}" \
 SYNC_SETTINGS="${SYNC_SETTINGS}" \
 PRINT_MODEL="${PRINT_MODEL}" \
+PRINT_FIELDS="${PRINT_FIELDS}" \
 python3 - <<'PYEOF'
 import json
 import os
@@ -50,12 +54,13 @@ import tempfile
 
 raw_models = os.environ.get("RAW_MODELS", "")
 default_model = os.environ.get("DEFAULT_MODEL", "cheapest").strip() or "cheapest"
-default_effort = os.environ.get("DEFAULT_EFFORT", "low").strip()
+default_effort = os.environ.get("DEFAULT_EFFORT", "low").strip().lower() or "low"
 settings_path = pathlib.Path(
     os.environ.get("SETTINGS_FILE", "/root/.gemini/antigravity-cli/settings.json")
 )
 sync_settings = os.environ.get("SYNC_SETTINGS", "false") == "true"
 print_model = os.environ.get("PRINT_MODEL", "false") == "true"
+print_fields = os.environ.get("PRINT_FIELDS", "false") == "true"
 
 MODEL_FAMILY_TOKENS = (
     "gemini",
@@ -90,8 +95,9 @@ SKIP_TOKENS = (
     "orchestrator",
 )
 
+ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 LOG_LINE_RE = re.compile(
-    r"^(?:[IWEF]\d{4}\s|ERROR:|WARN:|WARNING:|Failed\b|Usage:|available models\b|model\s+tier\b)",
+    r"^(?:[IWEF]\d{4}\s|ERROR:|WARN:|WARNING:|Failed\b|Usage:|available models\b|fetching\s+available\s+models\b|model\s+tier\b)",
     re.IGNORECASE,
 )
 DIVIDER_RE = re.compile(r"^[\s\-=_─━│┃+|]+$")
@@ -106,7 +112,61 @@ FAMILY_TOKEN_RE = re.compile(
     re.IGNORECASE,
 )
 VERSION_RE = re.compile(r"(?:^|[^a-z0-9])(\d+(?:\.\d+)*)(?:[^a-z0-9]|$)")
-EFFORT_SUFFIX_RE = re.compile(r"\((low|medium|high|xhigh|extra|max)\)\s*$", re.IGNORECASE)
+EFFORT_LABEL_SUFFIX_RE = re.compile(r"\s*\((minimal|none|low|medium|high|xhigh|extra|max)\)\s*$", re.IGNORECASE)
+EFFORT_SLUG_SUFFIX_RE = re.compile(r"[-_](minimal|none|low|medium|high|xhigh|extra|max)$", re.IGNORECASE)
+
+
+def normalize_effort(value: str) -> str:
+    eff = (value or "").strip().lower()
+    if eff == "minimal":
+        return "low"
+    if eff == "extra":
+        return "xhigh"
+    return eff
+
+
+def extract_effort(text: str) -> str:
+    if not text:
+        return ""
+    m_slug = EFFORT_SLUG_SUFFIX_RE.search(text.strip())
+    if m_slug:
+        return normalize_effort(m_slug.group(1))
+    m_label = EFFORT_LABEL_SUFFIX_RE.search(text.strip())
+    if m_label:
+        return normalize_effort(m_label.group(1))
+    return ""
+
+
+def strip_effort_suffix(text: str) -> str:
+    if not text:
+        return ""
+    s = EFFORT_LABEL_SUFFIX_RE.sub("", text.strip()).strip()
+    s = EFFORT_SLUG_SUFFIX_RE.sub("", s).strip()
+    return s
+
+
+def strip_trailing_status(text: str) -> str:
+    cur = text.strip()
+    prev = None
+    while prev != cur:
+        prev = cur
+        cur = TRAILING_STATUS_RE.sub("", cur).strip()
+    return cur
+
+
+def make_candidate(model_id: str, label: str = ""):
+    mid = strip_trailing_status(model_id)
+    lbl = strip_trailing_status(label) if label else mid
+    if not mid:
+        return None
+    if not lbl:
+        lbl = mid
+    effort = extract_effort(mid) or extract_effort(lbl)
+    return {
+        "id": mid,
+        "label": lbl,
+        "effort": effort,
+    }
 
 
 def extract_candidates_from_json(text: str):
@@ -132,26 +192,40 @@ def extract_candidates_from_json(text: str):
         if isinstance(item, str):
             val = item.strip()
             if val:
-                candidates.append(val)
+                candidates.append(make_candidate(val, val))
         elif isinstance(item, dict):
             meta_blob = " ".join(
                 str(item.get(k, ""))
-                for k in ("status", "note", "description", "id", "name", "displayName", "slug")
+                for k in ("status", "note", "description", "id", "name", "displayName", "label", "slug")
             ).lower()
             if item.get("deprecated") or item.get("disabled") or item.get("unavailable"):
                 continue
-            if any(tok in meta_blob for tok in ("deprecated", "unavailable", "disabled", "orchestrator")):
+            if any(tok in meta_blob for tok in SKIP_TOKENS):
                 continue
-            for key in ("id", "slug", "name", "displayName", "model"):
+            mid = ""
+            for key in ("id", "slug", "model", "name", "displayName", "label"):
                 val = item.get(key)
                 if isinstance(val, str) and val.strip():
-                    candidates.append(val.strip())
+                    mid = val.strip()
                     break
-    return candidates
+            lbl = ""
+            for key in ("label", "displayName", "name", "id", "slug", "model"):
+                val = item.get(key)
+                if isinstance(val, str) and val.strip():
+                    lbl = val.strip()
+                    break
+            if mid:
+                candidates.append(make_candidate(mid, lbl or mid))
+    return [c for c in candidates if c is not None]
 
 
 def clean_candidate_line(line: str):
-    s = line.strip()
+    # Strip ANSI escapes and keep text after last carriage return (spinner frames)
+    no_ansi = ANSI_RE.sub("", line)
+    if "\r" in no_ansi:
+        no_ansi = no_ansi.rsplit("\r", 1)[-1]
+
+    s = no_ansi.strip()
     if not s or DIVIDER_RE.match(s) or LOG_LINE_RE.match(s):
         return None
     lower_full = s.lower()
@@ -162,28 +236,30 @@ def clean_candidate_line(line: str):
     if not s:
         return None
 
-    # Split multi-space or tab-separated table columns
     cols = [c.strip() for c in re.split(r"\t+|\s{2,}", s) if c.strip()]
     if not cols:
         return None
 
-    chosen = cols[0]
-    if re.fullmatch(r"\d+[.)]?", chosen) and len(cols) > 1:
-        chosen = cols[1]
+    idx = 0
+    if re.fullmatch(r"\d+[.)]?", cols[0]) and len(cols) > 1:
+        idx = 1
 
-    # Strip trailing status notes such as "(default)" or "(current)"
-    prev = None
-    while prev != chosen:
-        prev = chosen
-        chosen = TRAILING_STATUS_RE.sub("", chosen).strip()
+    model_id = strip_trailing_status(cols[idx])
+    label = model_id
+    if len(cols) > idx + 1:
+        col_next = strip_trailing_status(cols[idx + 1])
+        # Only treat the second column as a display label when col 0 is a slug
+        # (no spaces) and col 1 names a model family (ignores prose descriptions).
+        if col_next and " " not in model_id and FAMILY_TOKEN_RE.search(col_next):
+            label = col_next
 
-    if not chosen or HEADER_RE.match(chosen):
+    if not model_id or HEADER_RE.match(model_id):
         return None
-    if any(tok in chosen.lower() for tok in SKIP_TOKENS):
+    if any(tok in model_id.lower() for tok in SKIP_TOKENS) or any(tok in label.lower() for tok in SKIP_TOKENS):
         return None
-    if not FAMILY_TOKEN_RE.search(chosen):
+    if not FAMILY_TOKEN_RE.search(model_id) and not FAMILY_TOKEN_RE.search(label):
         return None
-    return chosen
+    return make_candidate(model_id, label)
 
 
 def parse_models(text: str):
@@ -191,56 +267,70 @@ def parse_models(text: str):
     if json_models is not None:
         raw_list = []
         for entry in json_models:
-            cleaned = clean_candidate_line(entry)
-            if cleaned:
-                raw_list.append(cleaned)
+            if any(tok in entry["id"].lower() for tok in SKIP_TOKENS) or any(
+                tok in entry["label"].lower() for tok in SKIP_TOKENS
+            ):
+                continue
+            if not FAMILY_TOKEN_RE.search(entry["id"]) and not FAMILY_TOKEN_RE.search(entry["label"]):
+                continue
+            raw_list.append(entry)
     else:
         raw_list = []
         for line in text.splitlines():
             cleaned = clean_candidate_line(line)
-            if cleaned:
+            if cleaned is not None:
                 raw_list.append(cleaned)
 
     seen = set()
     unique = []
-    for name in raw_list:
-        key = name.lower()
+    for item in raw_list:
+        key = item["id"].lower()
         if key not in seen:
             seen.add(key)
-            unique.append(name)
+            unique.append(item)
     return unique
 
 
-def model_cost_rank(name: str):
-    low = name.lower()
-    norm = re.sub(r"[\s_\-]+", " ", low)
+def effort_preference_map(desired_effort: str):
+    eff = normalize_effort(desired_effort)
+    if eff == "medium":
+        return {"medium": 0, "low": 1, "": 2, "high": 3, "xhigh": 4, "max": 5, "none": 2}
+    if eff == "high":
+        return {"high": 0, "medium": 1, "": 2, "low": 3, "xhigh": 4, "max": 5, "none": 4}
+    if eff in ("xhigh", "max"):
+        return {"xhigh": 0, "max": 1, "high": 2, "medium": 3, "": 4, "low": 5, "none": 6}
+    if eff == "none":
+        return {"none": 0, "low": 1, "medium": 2, "": 3, "high": 4, "xhigh": 5, "max": 6}
+    # Default ("low" or "default"): prefer low, then medium fallback, never high if lighter exists
+    return {"low": 0, "medium": 1, "": 2, "high": 3, "xhigh": 4, "max": 5, "none": 0}
+
+
+def model_cost_rank(candidate: dict, desired_effort: str):
+    blob = f"{candidate['id']} {candidate['label']}".lower()
+    norm = re.sub(r"[\s_\-]+", " ", blob)
 
     if any(p in norm for p in ("flash lite", "nano", "micro")) or re.search(r"\blite\b", norm):
         tier = 0
-    elif re.search(r"\bhydrogen\b", norm):
+    elif re.search(r"\bhelium\b", norm):
         tier = 1
-    elif any(re.search(rf"\b{tok}\b", norm) for tok in ("flash", "helium", "mini", "fast", "haiku")):
+    elif any(re.search(rf"\b{tok}\b", norm) for tok in ("hydrogen", "flash", "mini", "fast", "haiku")):
         tier = 2
     elif any(re.search(rf"\b{tok}\b", norm) for tok in ("neon", "sonnet")) or (
         re.search(r"\bpro\b", norm)
-        and not any(re.search(rf"\b{tok}\b", norm) for tok in ("carbon", "ultra", "opus"))
+        and not any(re.search(rf"\b{tok}\b", norm) for tok in ("carbon", "argon", "ultra", "opus"))
     ):
         tier = 3
-    elif any(re.search(rf"\b{tok}\b", norm) for tok in ("carbon", "ultra", "opus")):
+    elif any(re.search(rf"\b{tok}\b", norm) for tok in ("carbon", "argon", "ultra", "opus")):
         tier = 4
     else:
         tier = 5
 
-    effort_match = EFFORT_SUFFIX_RE.search(name)
-    if effort_match:
-        eff = effort_match.group(1).lower()
-        effort_rank = {"low": 0, "medium": 2, "high": 3, "xhigh": 4, "extra": 4, "max": 4}.get(eff, 1)
-    else:
-        effort_rank = 1
+    pref = effort_preference_map(desired_effort)
+    eff = candidate.get("effort", "")
+    effort_rank = pref.get(eff, 3)
 
-    # Prefer newer generation version number descending within the same cost tier
     ver_tuple = (0,)
-    ver_matches = VERSION_RE.findall(low)
+    ver_matches = VERSION_RE.findall(candidate["id"].lower()) or VERSION_RE.findall(candidate["label"].lower())
     if ver_matches:
         try:
             ver_tuple = tuple(int(p) for p in ver_matches[0].split("."))
@@ -248,28 +338,44 @@ def model_cost_rank(name: str):
             ver_tuple = (0,)
     neg_ver = tuple(-v for v in ver_tuple)
 
-    return (tier, effort_rank, neg_ver, low)
+    return (tier, effort_rank, neg_ver, candidate["id"].lower())
 
 
-def resolve_model(available_models, requested_model: str):
+def resolve_model(available_models, requested_model: str, desired_effort: str):
     req_low = requested_model.lower()
     if req_low == "default":
-        return ""
+        return None
 
-    cheapest = min(available_models, key=model_cost_rank) if available_models else ""
+    if not available_models:
+        if req_low == "cheapest":
+            return None
+        return make_candidate(requested_model, requested_model)
+
+    rank_key = lambda m: model_cost_rank(m, desired_effort)
+    cheapest = min(available_models, key=rank_key)
 
     if req_low == "cheapest":
         return cheapest
 
-    # Explicit model requested: verify it still exists when `agy models` returned a list
-    if available_models:
-        for m in available_models:
-            if m.lower() == req_low:
-                return m
-        # Configured pinned model no longer exists -> fall back to cheapest available
-        return cheapest
+    # Exact match by id or display label
+    for m in available_models:
+        if m["id"].lower() == req_low or m["label"].lower() == req_low:
+            return m
 
-    return requested_model
+    # Base-family match (e.g., "gemini-helium" or "Gemini Helium" with desired effort)
+    req_base = strip_effort_suffix(requested_model).lower()
+    if req_base:
+        base_matches = [
+            m
+            for m in available_models
+            if strip_effort_suffix(m["id"]).lower() == req_base
+            or strip_effort_suffix(m["label"]).lower() == req_base
+        ]
+        if base_matches:
+            return min(base_matches, key=rank_key)
+
+    # Configured pinned model no longer exists -> heal to cheapest available
+    return cheapest
 
 
 def load_settings(path: pathlib.Path):
@@ -300,25 +406,27 @@ def write_settings_atomic(path: pathlib.Path, data: dict):
 
 
 available = parse_models(raw_models)
-resolved = resolve_model(available, default_model)
+resolved = resolve_model(available, default_model, default_effort)
 
 if sync_settings:
     settings = load_settings(settings_path)
     changed = False
 
-    if default_effort and default_effort.lower() != "default":
-        if settings.get("effort") != default_effort:
-            settings["effort"] = default_effort
-            changed = True
+    # `agy` settings.json schema has no top-level `effort` key; remove stale legacy entries.
+    if "effort" in settings:
+        settings.pop("effort", None)
+        changed = True
 
-    if default_model.lower() != "default" and resolved:
-        if settings.get("model") != resolved:
-            settings["model"] = resolved
+    if default_model.lower() != "default" and available and resolved is not None:
+        if settings.get("model") != resolved["label"]:
+            settings["model"] = resolved["label"]
             changed = True
 
     if changed or (not settings_path.exists() and settings):
         write_settings_atomic(settings_path, settings)
 
-if print_model and resolved:
-    print(resolved)
+if print_fields and resolved is not None:
+    print(f"{resolved['id']}\t{resolved['label']}\t{resolved.get('effort', '')}")
+elif print_model and resolved is not None:
+    print(resolved["id"])
 PYEOF

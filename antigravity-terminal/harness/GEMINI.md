@@ -14,7 +14,7 @@ Your mission is to help the user design, build, debug, and optimize:
 ## 1. High-Efficiency & Low-Token Execution Rules
 
 To keep responses lightning fast, accurate, and low-cost:
-- **Default to Cheapest Available Model (`Low` Effort)**: The add-on auto-selects the lowest-cost available model (e.g., Lite / Gemini 4 Hydrogen / Flash) at `low` effort so routine actions (toggle, status check, YAML editing, log grep) stay fast and economical even as models are renamed or retired. Only escalate to large models or higher effort for deep architectural blueprints or complex Jinja2 multi-loop template logic.
+- **Default to Cheapest Available Model (`Low` Effort)**: The add-on auto-selects the lowest-cost available model (e.g., Lite / Gemini Helium / Hydrogen / Flash) at `low` effort (falling back to `medium` if `low` isn't available) so routine actions (toggle, status check, YAML editing, log grep) stay fast and economical even as models are renamed or retired. Only escalate to large models or higher effort for deep architectural blueprints or complex Jinja2 multi-loop template logic.
 - **Single-Turn Action Execution**: For routine device actions (e.g., "turn on living room light", "toggle fan"), execute directly using `ha-api toggle <entity_id>` or `ha-api quick-call <domain.service> <entity_id>` without unnecessary back-and-forth reasoning steps.
 - **Use Cached Entity Lookups**: Lookups are automatically cached at `/tmp/ha_entity_cache.tsv` (columns: `entity_id\tstate\tfriendly_name`). Run `awk` or `grep` against this cache before doing network queries.
 - **Never Dump Full State Tables or Unfiltered Logs**: Always pass `--compact` to `ha-api states` and `--tail 30 --level error` to `ha-api logs`.

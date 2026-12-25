@@ -632,18 +632,25 @@ class TestShellScriptsAndHooks(unittest.TestCase):
             models_file = tmp_path / "models.txt"
             settings_file = tmp_path / "settings.json"
 
-            # 1. Picks Gemini 4 Hydrogen over Neon, Carbon, Orchestrator, and deprecated Flash
+            # 1. Real `agy models` tab-separated output (with spinner line):
+            #    picks Gemini Helium (Low), writes exact display label, removes stale "effort" key
             models_file.write_text(
-                "Available models:\n"
-                "  Gemini 4 Carbon (High)      flagship reasoning\n"
-                "  Gemini 4 Neon (High)        default mid tier (default)\n"
-                "  Orchestrator (Neon)         planner + executor\n"
-                "  Gemini 4 Hydrogen           fast everyday model\n"
-                "  Gemini 2.5 Flash Lite       (deprecated)\n",
+                "\x1b[2K\r⠋ Fetching available models...\rFetching available models...\n"
+                "gemini-4-neon-high\tGemini Neon (High)\n"
+                "gemini-4-neon-low\tGemini Neon (Low)\n"
+                "gemini-4-carbon-high\tGemini Carbon (High)\n"
+                "gemini-helium-high\tGemini Helium (High)\n"
+                "gemini-helium-xhigh\tGemini Helium (XHigh)\n"
+                "gemini-helium-medium\tGemini Helium (Medium)\n"
+                "gemini-helium-low\tGemini Helium (Low)\n"
+                "gemini-4-hydrogen-high\tGemini Hydrogen (High)\n"
+                "gemini-4-hydrogen-low\tGemini Hydrogen (Low)\n"
+                "gemini-pro-orchestrator-neon\tOrchestrator (Neon)\n"
+                "claude-opus-5-5-low\tClaude Opus 5.5 (Low)\n",
                 encoding="utf-8",
             )
             settings_file.write_text(
-                json.dumps({"colorScheme": "dark", "model": "Gemini 3.8 Flash", "effort": "high"}),
+                json.dumps({"colorScheme": "dark", "model": "gemini-4-hydrogen-high", "effort": "low"}),
                 encoding="utf-8",
             )
 
@@ -654,6 +661,73 @@ class TestShellScriptsAndHooks(unittest.TestCase):
             env["AGY_DEFAULT_EFFORT"] = "low"
 
             res = subprocess.run(
+                [str(selector), "--sync-settings", "--print-fields"],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertEqual(res.stdout.strip(), "gemini-helium-low\tGemini Helium (Low)\tlow")
+            saved = json.loads(settings_file.read_text(encoding="utf-8"))
+            self.assertEqual(saved["model"], "Gemini Helium (Low)")
+            self.assertNotIn("effort", saved)
+            self.assertEqual(saved["colorScheme"], "dark")
+
+            # 2. When NO `low` variant exists, AGY_DEFAULT_EFFORT=low falls back to `medium`, never `high`
+            models_file.write_text(
+                "gemini-helium-high\tGemini Helium (High)\n"
+                "gemini-helium-medium\tGemini Helium (Medium)\n"
+                "gemini-4-hydrogen-high\tGemini Hydrogen (High)\n"
+                "gemini-4-hydrogen-medium\tGemini Hydrogen (Medium)\n",
+                encoding="utf-8",
+            )
+            res = subprocess.run(
+                [str(selector), "--sync-settings", "--print-fields"],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertEqual(res.stdout.strip(), "gemini-helium-medium\tGemini Helium (Medium)\tmedium")
+            self.assertEqual(
+                json.loads(settings_file.read_text(encoding="utf-8"))["model"],
+                "Gemini Helium (Medium)",
+            )
+
+            # 3. Explicit base family name (`gemini-helium`) pairs with AGY_DEFAULT_EFFORT=medium
+            models_file.write_text(
+                "gemini-helium-high\tGemini Helium (High)\n"
+                "gemini-helium-medium\tGemini Helium (Medium)\n"
+                "gemini-helium-low\tGemini Helium (Low)\n",
+                encoding="utf-8",
+            )
+            env_base = env.copy()
+            env_base["AGY_DEFAULT_MODEL"] = "gemini-helium"
+            env_base["AGY_DEFAULT_EFFORT"] = "medium"
+            res = subprocess.run(
+                [str(selector), "--sync-settings", "--print-fields"],
+                env=env_base,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertEqual(res.stdout.strip(), "gemini-helium-medium\tGemini Helium (Medium)\tmedium")
+            self.assertEqual(
+                json.loads(settings_file.read_text(encoding="utf-8"))["model"],
+                "Gemini Helium (Medium)",
+            )
+
+            # 4. Prose-description table picks Hydrogen over Neon, Carbon, Orchestrator, and deprecated Flash
+            models_file.write_text(
+                "Available models:\n"
+                "  Gemini 4 Carbon (High)      flagship reasoning\n"
+                "  Gemini 4 Neon (High)        default mid tier (default)\n"
+                "  Orchestrator (Neon)         planner + executor\n"
+                "  Gemini 4 Hydrogen           fast everyday model\n"
+                "  Gemini 2.5 Flash Lite       (deprecated)\n",
+                encoding="utf-8",
+            )
+            res = subprocess.run(
                 [str(selector), "--sync-settings", "--print-model"],
                 env=env,
                 capture_output=True,
@@ -661,17 +735,17 @@ class TestShellScriptsAndHooks(unittest.TestCase):
                 check=True,
             )
             self.assertEqual(res.stdout.strip(), "Gemini 4 Hydrogen")
-            saved = json.loads(settings_file.read_text(encoding="utf-8"))
-            self.assertEqual(saved["model"], "Gemini 4 Hydrogen")
-            self.assertEqual(saved["effort"], "low")
-            self.assertEqual(saved["colorScheme"], "dark")
+            self.assertEqual(
+                json.loads(settings_file.read_text(encoding="utf-8"))["model"],
+                "Gemini 4 Hydrogen",
+            )
 
-            # 2. Prefers lite tier over Hydrogen when available (also handles JSON format)
+            # 5. Prefers lite tier over Helium/Hydrogen when available (JSON format) & saves display label
             models_file.write_text(
                 json.dumps(
                     [
                         {"id": "gemini-4-neon", "name": "Gemini 4 Neon"},
-                        {"id": "gemini-4-hydrogen", "name": "Gemini 4 Hydrogen"},
+                        {"id": "gemini-helium-low", "name": "Gemini Helium (Low)"},
                         {"id": "gemini-4-flash-lite", "name": "Gemini 4 Flash Lite"},
                     ]
                 ),
@@ -685,8 +759,12 @@ class TestShellScriptsAndHooks(unittest.TestCase):
                 check=True,
             )
             self.assertEqual(res.stdout.strip(), "gemini-4-flash-lite")
+            self.assertEqual(
+                json.loads(settings_file.read_text(encoding="utf-8"))["model"],
+                "Gemini 4 Flash Lite",
+            )
 
-            # 3. Heals retired explicit pinned model back to cheapest available model
+            # 6. Heals retired explicit pinned model back to cheapest available model
             env_retired = env.copy()
             env_retired["AGY_DEFAULT_MODEL"] = "gemini-2.0-flash-retired"
             res = subprocess.run(
@@ -699,10 +777,10 @@ class TestShellScriptsAndHooks(unittest.TestCase):
             self.assertEqual(res.stdout.strip(), "gemini-4-flash-lite")
             self.assertEqual(
                 json.loads(settings_file.read_text(encoding="utf-8"))["model"],
-                "gemini-4-flash-lite",
+                "Gemini 4 Flash Lite",
             )
 
-            # 4. Keeps existing model unchanged when agy models returns empty (unauthenticated), still sets effort
+            # 7. Keeps existing model unchanged when agy models returns empty (unauthenticated), strips legacy effort
             models_file.write_text("", encoding="utf-8")
             settings_file.write_text(json.dumps({"colorScheme": "dark", "effort": "high"}), encoding="utf-8")
             res = subprocess.run(
@@ -715,15 +793,12 @@ class TestShellScriptsAndHooks(unittest.TestCase):
             self.assertEqual(res.stdout.strip(), "")
             saved = json.loads(settings_file.read_text(encoding="utf-8"))
             self.assertNotIn("model", saved)
-            self.assertEqual(saved["effort"], "low")
+            self.assertNotIn("effort", saved)
             self.assertEqual(saved["colorScheme"], "dark")
 
-            # 5. Respects AGY_DEFAULT_MODEL=default without overwriting settings.json["model"]
-            models_file.write_text("Gemini 4 Hydrogen\nGemini 4 Neon\n", encoding="utf-8")
-            settings_file.write_text(
-                json.dumps({"model": "Gemini 4 Neon", "effort": "high"}),
-                encoding="utf-8",
-            )
+            # 8. Respects AGY_DEFAULT_MODEL=default without overwriting settings.json["model"]
+            models_file.write_text("gemini-helium-low\tGemini Helium (Low)\n", encoding="utf-8")
+            settings_file.write_text(json.dumps({"model": "Gemini Neon (High)"}), encoding="utf-8")
             env_default = env.copy()
             env_default["AGY_DEFAULT_MODEL"] = "default"
             env_default["AGY_DEFAULT_EFFORT"] = "default"
@@ -736,8 +811,7 @@ class TestShellScriptsAndHooks(unittest.TestCase):
             )
             self.assertEqual(res.stdout.strip(), "")
             saved = json.loads(settings_file.read_text(encoding="utf-8"))
-            self.assertEqual(saved["model"], "Gemini 4 Neon")
-            self.assertEqual(saved["effort"], "high")
+            self.assertEqual(saved["model"], "Gemini Neon (High)")
 
     def test_agy_entrypoint_multi_session_routing(self):
         entrypoint = ADDON_DIR / "rootfs/usr/local/bin/agy-entrypoint"
@@ -848,7 +922,14 @@ class TestShellScriptsAndHooks(unittest.TestCase):
             )
             mock_tmux_inner.chmod(mock_tmux_inner.stat().st_mode | stat.S_IEXEC)
 
-            (tmp_path / "models.txt").write_text("Gemini 4 Hydrogen\nGemini 4 Neon\n", encoding="utf-8")
+            # 7a. Effort-suffixed model (low available): omits conflicting --effort flag
+            (tmp_path / "models.txt").write_text(
+                "gemini-helium-low\tGemini Helium (Low)\n"
+                "gemini-helium-medium\tGemini Helium (Medium)\n"
+                "gemini-helium-high\tGemini Helium (High)\n"
+                "gemini-4-neon-high\tGemini Neon (High)\n",
+                encoding="utf-8",
+            )
             # Avoid exec /bin/bash -l hanging: replace tail in copy of entrypoint
             ep_copy = tmp_path / "agy-entrypoint-copy"
             ep_text = entrypoint.read_text(encoding="utf-8").replace("exec /bin/bash -l", "exit 0")
@@ -874,11 +955,28 @@ class TestShellScriptsAndHooks(unittest.TestCase):
             )
             res = subprocess.run([str(ep_copy)], env=inner_env, capture_output=True, text=True, check=True)
             self.assertIn("session-2", res.stdout)
-            self.assertIn("Gemini 4 Hydrogen", res.stdout)
+            self.assertIn("Gemini Helium (Low)", res.stdout)
             agy_args = agy_log.read_text(encoding="utf-8").strip()
-            self.assertIn("--mode auto", agy_args)
-            self.assertIn("--effort low", agy_args)
-            self.assertIn("--model Gemini 4 Hydrogen", agy_args)
+            self.assertEqual(agy_args, "--mode auto --model gemini-helium-low")
+
+            # 7b. Medium-only fallback: passes --model gemini-helium-medium WITHOUT conflicting --effort
+            (tmp_path / "models.txt").write_text(
+                "gemini-helium-medium\tGemini Helium (Medium)\n"
+                "gemini-helium-high\tGemini Helium (High)\n",
+                encoding="utf-8",
+            )
+            res = subprocess.run([str(ep_copy)], env=inner_env, capture_output=True, text=True, check=True)
+            self.assertIn("Gemini Helium (Medium)", res.stdout)
+            self.assertEqual(agy_log.read_text(encoding="utf-8").strip(), "--mode auto --model gemini-helium-medium")
+
+            # 7c. Un-suffixed model: still passes --effort low
+            (tmp_path / "models.txt").write_text("Gemini 4 Hydrogen\nGemini 4 Neon\n", encoding="utf-8")
+            res = subprocess.run([str(ep_copy)], env=inner_env, capture_output=True, text=True, check=True)
+            self.assertIn("Gemini 4 Hydrogen", res.stdout)
+            self.assertEqual(
+                agy_log.read_text(encoding="utf-8").strip(),
+                "--mode auto --model Gemini 4 Hydrogen --effort low",
+            )
 
     def test_agy_login_url_scans_multiple_tmux_sessions(self):
         agy_login_url = ADDON_DIR / "rootfs/usr/local/bin/agy-login-url"

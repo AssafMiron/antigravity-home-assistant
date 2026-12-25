@@ -97,25 +97,42 @@ echo ""
 if [ "${AGY_AUTO_LAUNCH:-}" = "true" ]; then
     if command -v agy >/dev/null 2>&1; then
         SELECT_MODEL_BIN="${AGY_SELECT_MODEL_BIN:-/usr/local/bin/agy-select-model}"
-        RESOLVED_MODEL=""
+        RESOLVED_FIELDS=""
+        RESOLVED_MODEL_ID=""
+        RESOLVED_MODEL_LABEL=""
+        RESOLVED_EFFORT=""
         if [ -x "${SELECT_MODEL_BIN}" ]; then
-            RESOLVED_MODEL=$("${SELECT_MODEL_BIN}" --sync-settings --print-model 2>/dev/null || true)
+            RESOLVED_FIELDS=$("${SELECT_MODEL_BIN}" --sync-settings --print-fields 2>/dev/null || true)
+            if [ -n "${RESOLVED_FIELDS}" ]; then
+                IFS=$'\t' read -r RESOLVED_MODEL_ID RESOLVED_MODEL_LABEL RESOLVED_EFFORT <<< "${RESOLVED_FIELDS}"
+            fi
         fi
 
         AGY_ARGS=()
         if [ -n "${AGY_DEFAULT_MODE:-}" ] && [ "${AGY_DEFAULT_MODE}" != "default" ]; then
             AGY_ARGS+=(--mode "${AGY_DEFAULT_MODE}")
         fi
-        if [ -n "${AGY_DEFAULT_EFFORT:-low}" ] && [ "${AGY_DEFAULT_EFFORT:-low}" != "default" ]; then
-            AGY_ARGS+=(--effort "${AGY_DEFAULT_EFFORT:-low}")
-        fi
-        if [ -n "${RESOLVED_MODEL}" ]; then
-            AGY_ARGS+=(--model "${RESOLVED_MODEL}")
+        EFFORT_PREF="${AGY_DEFAULT_EFFORT:-low}"
+        if [ -n "${RESOLVED_MODEL_ID}" ]; then
+            AGY_ARGS+=(--model "${RESOLVED_MODEL_ID}")
+            if [ -z "${RESOLVED_EFFORT}" ] && [ -n "${EFFORT_PREF}" ] && [ "${EFFORT_PREF}" != "default" ]; then
+                AGY_ARGS+=(--effort "${EFFORT_PREF}")
+            fi
+        elif [ -n "${EFFORT_PREF}" ] && [ "${EFFORT_PREF}" != "default" ]; then
+            AGY_ARGS+=(--effort "${EFFORT_PREF}")
         fi
 
-        MODEL_LABEL="${RESOLVED_MODEL:-auto (cheapest pending login)}"
-        EFFORT_LABEL="${AGY_DEFAULT_EFFORT:-low}"
-        echo -e "  • \033[1mModel / Effort:\033[0m    \033[32m${MODEL_LABEL}\033[0m (${EFFORT_LABEL})"
+        if [ -n "${RESOLVED_MODEL_LABEL}" ] && [ "${RESOLVED_MODEL_LABEL}" != "${RESOLVED_MODEL_ID}" ]; then
+            if [ -n "${RESOLVED_EFFORT}" ]; then
+                echo -e "  • \033[1mModel:\033[0m             \033[32m${RESOLVED_MODEL_LABEL}\033[0m"
+            else
+                echo -e "  • \033[1mModel / Effort:\033[0m    \033[32m${RESOLVED_MODEL_LABEL}\033[0m (${EFFORT_PREF})"
+            fi
+        else
+            MODEL_LABEL="${RESOLVED_MODEL_ID:-auto (cheapest pending login)}"
+            EFFORT_DISPLAY="${RESOLVED_EFFORT:-${EFFORT_PREF}}"
+            echo -e "  • \033[1mModel / Effort:\033[0m    \033[32m${MODEL_LABEL}\033[0m (${EFFORT_DISPLAY})"
+        fi
         echo -e "\033[1;32mStarting Antigravity CLI (agy)...\033[0m"
         echo ""
         agy "${AGY_ARGS[@]}" || true
