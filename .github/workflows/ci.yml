@@ -30,12 +30,13 @@ jobs:
           pip install pyyaml
 
       - name: Validate Python syntax
-        run: python3 -m py_compile antigravity-terminal/harness/scripts/*.py antigravity-terminal/harness/hooks/*.py
+        run: python3 -m py_compile antigravity-terminal/harness/scripts/*.py antigravity-terminal/harness/hooks/*.py .github/scripts/probe_agy_upstream.py
 
       - name: Validate JavaScript syntax
         run: |
           node --check antigravity-terminal/rootfs/usr/share/ttyd/agy-ttyd-helper.js
           node --check antigravity-terminal/rootfs/usr/share/ttyd/agy-ha-sidebar-icon.js
+          node --check antigravity-terminal/rootfs/usr/local/bin/agy-session-proxy
 
       - name: Run unit & integration test suite
         run: python3 -m unittest discover -s tests -v
