@@ -29,6 +29,22 @@ const DEFAULT_SESSION_NAME = 'antigravity';
 const SESSION_NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$/;
 const MAX_BODY_BYTES = 8192;
 const TMUX_TIMEOUT_MS = 5000;
+const INGRESS_ALLOWED_PEERS = new Set([
+  '172.30.32.2',
+  '::ffff:172.30.32.2',
+  '127.0.0.1',
+  '::1',
+  '::ffff:127.0.0.1',
+]);
+
+function isAllowedPeerAddress(addr) {
+  if (typeof addr !== 'string' || !addr.trim()) return false;
+  return INGRESS_ALLOWED_PEERS.has(addr.trim());
+}
+
+function shouldEnforceIngressPeer() {
+  return Boolean(process.env.SUPERVISOR_TOKEN) && (process.env.AGY_ALLOW_ANY_PEER || '').toLowerCase() !== 'true';
+}
 
 function isValidSessionName(name) {
   return typeof name === 'string' && SESSION_NAME_RE.test(name);
@@ -141,6 +157,7 @@ function sendJson(res, statusCode, payload) {
   res.writeHead(statusCode, {
     'Content-Type': 'application/json; charset=utf-8',
     'Cache-Control': 'no-store, no-cache, must-revalidate',
+    'X-Content-Type-Options': 'nosniff',
     'Content-Length': Buffer.byteLength(body),
   });
   res.end(body);
@@ -419,7 +436,11 @@ function proxyHttpRequest(req, res) {
       headers,
     },
     (proxyRes) => {
-      res.writeHead(proxyRes.statusCode || 502, proxyRes.headers);
+      const respHeaders = Object.assign({}, proxyRes.headers);
+      if (!Object.keys(respHeaders).some((k) => k.toLowerCase() === 'x-content-type-options')) {
+        respHeaders['x-content-type-options'] = 'nosniff';
+      }
+      res.writeHead(proxyRes.statusCode || 502, respHeaders);
       proxyRes.pipe(res);
     }
   );
@@ -458,6 +479,19 @@ function createServer() {
       pathname = '/';
     }
 
+    if (shouldEnforceIngressPeer() && !isAllowedPeerAddress(req.socket && req.socket.remoteAddress)) {
+      if (pathname.startsWith('/api/')) {
+        sendJson(res, 403, { error: 'Forbidden: requests must originate from Home Assistant Ingress.' });
+      } else {
+        res.writeHead(403, {
+          'Content-Type': 'text/plain; charset=utf-8',
+          'X-Content-Type-Options': 'nosniff',
+        });
+        res.end('Forbidden: requests must originate from Home Assistant Ingress.');
+      }
+      return;
+    }
+
     if (pathname === '/api/health' || pathname === '/api/sessions' || pathname.startsWith('/api/sessions/')) {
       handleApiRequest(req, res, pathname);
       return;
@@ -471,6 +505,14 @@ function createServer() {
   server.keepAliveTimeout = 65000;
 
   server.on('upgrade', (req, clientSocket, head) => {
+    if (shouldEnforceIngressPeer() && !isAllowedPeerAddress(clientSocket.remoteAddress)) {
+      try {
+        clientSocket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
+      } catch (_) {}
+      clientSocket.destroy();
+      return;
+    }
+
     const upgradeHeader = String((req.headers && req.headers.upgrade) || '').toLowerCase();
     if (upgradeHeader !== 'websocket') {
       try {
@@ -548,6 +590,7 @@ if (require.main === module) {
 module.exports = {
   createServer,
   isValidSessionName,
+  isAllowedPeerAddress,
   generateNextSessionName,
   pickDefaultSession,
 };
