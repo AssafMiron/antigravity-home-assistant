@@ -12,6 +12,7 @@ SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 ARG BUILD_ARCH=amd64
 ARG TTYD_VERSION=1.7.7
 ARG HA_CLI_VERSION=4.32.0
+ARG YQ_VERSION=v4.45.4
 
 # Install core system utilities, Python, Node, jq, yq, tmux, git, sqlite3
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -69,11 +70,11 @@ RUN case "${BUILD_ARCH}" in \
         aarch64) YQ_ARCH="arm64" ;; \
         *) YQ_ARCH="amd64" ;; \
     esac \
-    && curl -fsSL "https://github.com/mikefarah/yq/releases/latest/download/yq_linux_${YQ_ARCH}" -o /usr/local/bin/yq \
+    && curl -fsSL "https://github.com/mikefarah/yq/releases/download/${YQ_VERSION}/yq_linux_${YQ_ARCH}" -o /usr/local/bin/yq \
     && chmod +x /usr/local/bin/yq
 
-# Install yamllint for YAML validation
-RUN pip3 install --no-cache-dir --break-system-packages yamllint requests
+# Install yamllint and requests for YAML validation
+RUN pip3 install --no-cache-dir --break-system-packages yamllint==1.37.1 requests==2.32.3
 
 # Attempt pre-installation of Antigravity CLI (`agy`) during image build
 # and keep a bundled fallback copy in /usr/local/bin/agy
@@ -95,6 +96,7 @@ RUN chmod +x \
     /etc/services.d/ttyd/run \
     /etc/services.d/ttyd/finish \
     /usr/local/bin/agy-entrypoint \
+    /usr/local/bin/agy-approval-notifier \
     /usr/local/bin/agy-login-url \
     /usr/local/bin/agy-select-model \
     /usr/local/bin/agy-session-proxy \

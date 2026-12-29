@@ -168,6 +168,7 @@
     if (now - lastOpenedTime < 500) return null;
     lastOpenedTime = now;
     const fullUrl = resolveFullUrl(url);
+    if (!/^https?:\/\//i.test(fullUrl)) return null;
     if (origWindowOpen) {
       return origWindowOpen(fullUrl, target || '_blank', features || 'noopener,noreferrer');
     }
@@ -623,6 +624,97 @@
       '    border-inline-start-color: ButtonText;',
       '  }',
       '}',
+      '#agy-voice-btn.is-listening {',
+      '  background: #da3633;',
+      '  border-color: #f85149;',
+      '  color: #ffffff;',
+      '}',
+      '#agy-voice-bar {',
+      '  position: fixed;',
+      '  bottom: max(28px, calc(12px + env(safe-area-inset-bottom, 0px)));',
+      '  left: 50%;',
+      '  transform: translateX(-50%);',
+      '  z-index: 26;',
+      '  display: flex;',
+      '  align-items: center;',
+      '  gap: 8px;',
+      '  max-inline-size: min(460px, calc(100vw - 24px));',
+      '  padding: 6px 10px;',
+      '  background: rgba(22, 27, 34, 0.96);',
+      '  border: 1px solid #f85149;',
+      '  border-radius: 999px;',
+      '  color: #e6edf3;',
+      '  font: 12px/1.2 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;',
+      '  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.55);',
+      '  backdrop-filter: blur(8px);',
+      '}',
+      '#agy-voice-bar[hidden] { display: none; }',
+      '.agy-voice-dot {',
+      '  inline-size: 8px;',
+      '  block-size: 8px;',
+      '  border-radius: 50%;',
+      '  background: #f85149;',
+      '  flex-shrink: 0;',
+      '  animation: agy-voice-pulse 1.2s ease-in-out infinite;',
+      '}',
+      '@keyframes agy-voice-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }',
+      '.agy-voice-lang {',
+      '  padding: 2px 5px;',
+      '  border-radius: 4px;',
+      '  background: #21262d;',
+      '  border: 1px solid #30363d;',
+      '  color: #8b949e;',
+      '  font: 600 10px/1 monospace;',
+      '  flex-shrink: 0;',
+      '}',
+      '.agy-voice-text {',
+      '  overflow: hidden;',
+      '  text-overflow: ellipsis;',
+      '  white-space: nowrap;',
+      '  max-inline-size: 240px;',
+      '  color: #e6edf3;',
+      '}',
+      '#agy-voice-stop-btn {',
+      '  padding: 3px 8px;',
+      '  border-radius: 999px;',
+      '  border: 1px solid #30363d;',
+      '  background: #21262d;',
+      '  color: #e6edf3;',
+      '  font: 600 11px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;',
+      '  cursor: pointer;',
+      '  flex-shrink: 0;',
+      '}',
+      '#agy-voice-lang-menu {',
+      '  position: fixed;',
+      '  z-index: 30;',
+      '  min-inline-size: 170px;',
+      '  max-block-size: 260px;',
+      '  overflow-y: auto;',
+      '  padding: 4px;',
+      '  background: #161b22;',
+      '  border: 1px solid #30363d;',
+      '  border-radius: 8px;',
+      '  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55);',
+      '  font: 12px/1.3 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;',
+      '}',
+      '#agy-voice-lang-menu[hidden] { display: none; }',
+      '.agy-voice-lang-item {',
+      '  display: flex;',
+      '  align-items: center;',
+      '  justify-content: space-between;',
+      '  width: 100%;',
+      '  padding: 6px 8px;',
+      '  margin: 0;',
+      '  border: 0;',
+      '  border-radius: 5px;',
+      '  background: transparent;',
+      '  color: #e6edf3;',
+      '  font: inherit;',
+      '  text-align: left;',
+      '  cursor: pointer;',
+      '}',
+      '.agy-voice-lang-item:hover { background: #21262d; }',
+      '.agy-voice-lang-item.is-active { background: #1f6feb; color: #ffffff; }',
     ].join('\n');
     head.appendChild(style);
   }
@@ -1348,6 +1440,11 @@
       ),
     ]);
 
+    if (isVoiceDictationSupported()) {
+      const voiceBtn = makeVoiceToolbarButton(getTerm);
+      keysGroup.appendChild(voiceBtn);
+    }
+
     toolbar.appendChild(scrollGroup);
     toolbar.appendChild(makeToolbarSeparator());
     toolbar.appendChild(viewGroup);
@@ -1366,6 +1463,357 @@
     installToolbarFocusFallback(toolbar);
     document.body.appendChild(wrap);
   }
+
+  // ---------------------------------------------------------------------------
+  // 7a. Optional Browser Voice Dictation (SpeechRecognition, never auto-sends)
+  // ---------------------------------------------------------------------------
+  const VOICE_LANG_STORAGE_KEY = 'agy_voice_lang';
+  const VOICE_SILENCE_MS = 4000;
+  const VOICE_INITIAL_SILENCE_MS = 8000;
+  const VOICE_LONG_PRESS_MS = 450;
+  const VOICE_LANG_OPTIONS = [
+    ['', 'Browser default'],
+    ['en-US', 'English (US)'],
+    ['en-GB', 'English (UK)'],
+    ['he-IL', 'עברית (Hebrew)'],
+    ['es-ES', 'Español'],
+    ['fr-FR', 'Français'],
+    ['de-DE', 'Deutsch'],
+    ['it-IT', 'Italiano'],
+    ['pt-BR', 'Português (BR)'],
+    ['nl-NL', 'Nederlands'],
+    ['ru-RU', 'Русский'],
+    ['ar-SA', 'العربية'],
+    ['ja-JP', '日本語'],
+    ['zh-CN', '中文 (简体)'],
+  ];
+
+  const voiceState = {
+    recognition: null,
+    listening: false,
+    silenceTimer: 0,
+    longPressTimer: 0,
+    longPressTriggered: false,
+    getTerm: () => toolbarTerm || window.term,
+  };
+
+  function getSpeechRecognitionCtor() {
+    if (typeof window === 'undefined' || window.isSecureContext === false) return null;
+    return window.SpeechRecognition || window.webkitSpeechRecognition || null;
+  }
+
+  function isVoiceDictationSupported() {
+    return Boolean(getSpeechRecognitionCtor());
+  }
+
+  function getVoiceLangPreference() {
+    try {
+      return String((window.localStorage && window.localStorage.getItem(VOICE_LANG_STORAGE_KEY)) || '').trim();
+    } catch (_) {
+      return '';
+    }
+  }
+
+  function setVoiceLangPreference(lang) {
+    const clean = String(lang || '').trim();
+    try {
+      if (window.localStorage) {
+        if (clean) {
+          window.localStorage.setItem(VOICE_LANG_STORAGE_KEY, clean);
+        } else {
+          window.localStorage.removeItem(VOICE_LANG_STORAGE_KEY);
+        }
+      }
+    } catch (_) {}
+    updateVoiceButtonTitle();
+  }
+
+  function getEffectiveVoiceLang() {
+    return getVoiceLangPreference() || (typeof navigator !== 'undefined' && navigator.language) || 'en-US';
+  }
+
+  function shortVoiceLangCode(lang) {
+    const base = String(lang || 'en').split(/[-_]/)[0].trim();
+    return (base || 'EN').slice(0, 3).toUpperCase();
+  }
+
+  function updateVoiceButtonTitle() {
+    const btn = document.getElementById('agy-voice-btn');
+    if (!btn) return;
+    const code = shortVoiceLangCode(getEffectiveVoiceLang());
+    btn.title = voiceState.listening
+      ? 'Stop voice dictation (' + code + ')'
+      : 'Voice dictation (' + code + ', right-click/hold for language)';
+    btn.setAttribute('aria-pressed', String(voiceState.listening));
+    if (voiceState.listening) {
+      btn.classList.add('is-listening');
+    } else {
+      btn.classList.remove('is-listening');
+    }
+  }
+
+  function ensureVoiceBar() {
+    let bar = document.getElementById('agy-voice-bar');
+    if (bar || !document.body) return bar;
+
+    bar = document.createElement('div');
+    bar.id = 'agy-voice-bar';
+    bar.setAttribute('role', 'status');
+    bar.setAttribute('aria-live', 'polite');
+    bar.hidden = true;
+
+    const dot = document.createElement('span');
+    dot.className = 'agy-voice-dot';
+    dot.setAttribute('aria-hidden', 'true');
+
+    const langEl = document.createElement('span');
+    langEl.className = 'agy-voice-lang';
+
+    const textEl = document.createElement('span');
+    textEl.className = 'agy-voice-text';
+    textEl.textContent = 'Listening…';
+
+    const stopBtn = document.createElement('button');
+    stopBtn.type = 'button';
+    stopBtn.id = 'agy-voice-stop-btn';
+    stopBtn.textContent = 'Stop';
+    stopBtn.addEventListener('click', () => stopVoiceDictation());
+
+    bar.appendChild(dot);
+    bar.appendChild(langEl);
+    bar.appendChild(textEl);
+    bar.appendChild(stopBtn);
+    document.body.appendChild(bar);
+    return bar;
+  }
+
+  function updateVoiceBar(visible, interimText) {
+    const bar = ensureVoiceBar();
+    if (!bar) return;
+    bar.hidden = !visible;
+    if (!visible) return;
+    const langEl = bar.querySelector('.agy-voice-lang');
+    const textEl = bar.querySelector('.agy-voice-text');
+    if (langEl) langEl.textContent = shortVoiceLangCode(getEffectiveVoiceLang());
+    if (textEl) textEl.textContent = interimText || 'Listening…';
+  }
+
+  function clearVoiceSilenceTimer() {
+    if (voiceState.silenceTimer) {
+      clearTimeout(voiceState.silenceTimer);
+      voiceState.silenceTimer = 0;
+    }
+  }
+
+  function resetVoiceSilenceTimer(ms) {
+    clearVoiceSilenceTimer();
+    voiceState.silenceTimer = setTimeout(() => {
+      if (voiceState.listening) {
+        stopVoiceDictation();
+        showToast('Voice dictation paused (silence)');
+      }
+    }, ms);
+  }
+
+  function stopVoiceDictation() {
+    clearVoiceSilenceTimer();
+    voiceState.listening = false;
+    const rec = voiceState.recognition;
+    voiceState.recognition = null;
+    if (rec) {
+      try {
+        rec.onresult = null;
+        rec.onerror = null;
+        rec.onend = null;
+        rec.stop();
+      } catch (_) {}
+    }
+    updateVoiceBar(false, '');
+    updateVoiceButtonTitle();
+  }
+
+  function startVoiceDictation(getTerm) {
+    const Ctor = getSpeechRecognitionCtor();
+    if (!Ctor) {
+      showToast('Voice dictation is not supported here');
+      return;
+    }
+    if (typeof getTerm === 'function') {
+      voiceState.getTerm = getTerm;
+    }
+    stopVoiceDictation();
+
+    let rec;
+    try {
+      rec = new Ctor();
+    } catch (_) {
+      showToast('Could not start voice dictation');
+      return;
+    }
+
+    rec.continuous = true;
+    rec.interimResults = true;
+    rec.lang = getEffectiveVoiceLang();
+
+    rec.onresult = (event) => {
+      resetVoiceSilenceTimer(VOICE_SILENCE_MS);
+      let interim = '';
+      const results = event && event.results;
+      if (!results) return;
+      const startIdx = typeof event.resultIndex === 'number' ? event.resultIndex : 0;
+      for (let i = startIdx; i < results.length; i++) {
+        const res = results[i];
+        if (!res || !res[0]) continue;
+        const transcript = String(res[0].transcript || '');
+        if (res.isFinal) {
+          const clean = transcript.replace(/[\r\n]+/g, ' ').trim();
+          if (clean) {
+            sendTermInput(voiceState.getTerm(), clean + ' ');
+          }
+        } else {
+          interim += transcript;
+        }
+      }
+      updateVoiceBar(true, interim.trim());
+    };
+
+    rec.onerror = (event) => {
+      const err = event && event.error ? String(event.error) : '';
+      if (err === 'aborted') return;
+      if (err === 'not-allowed' || err === 'service-not-allowed') {
+        showToast('Microphone permission denied');
+      } else if (err === 'audio-capture') {
+        showToast('No microphone available');
+      } else if (err === 'network') {
+        showToast('Voice recognition network error');
+      } else if (err === 'no-speech') {
+        showToast('No speech detected');
+      } else if (err) {
+        showToast('Voice error: ' + err);
+      }
+      stopVoiceDictation();
+    };
+
+    rec.onend = () => {
+      if (voiceState.recognition === rec) {
+        stopVoiceDictation();
+      }
+    };
+
+    voiceState.recognition = rec;
+    voiceState.listening = true;
+    updateVoiceButtonTitle();
+    updateVoiceBar(true, 'Listening…');
+    resetVoiceSilenceTimer(VOICE_INITIAL_SILENCE_MS);
+
+    try {
+      rec.start();
+    } catch (_) {
+      stopVoiceDictation();
+      showToast('Could not start microphone');
+    }
+  }
+
+  function closeVoiceLangMenu() {
+    const menu = document.getElementById('agy-voice-lang-menu');
+    if (menu) menu.hidden = true;
+  }
+
+  function openVoiceLangMenu(anchorBtn) {
+    if (!document.body || !anchorBtn) return;
+    let menu = document.getElementById('agy-voice-lang-menu');
+    if (!menu) {
+      menu = document.createElement('div');
+      menu.id = 'agy-voice-lang-menu';
+      menu.setAttribute('role', 'menu');
+      menu.hidden = true;
+      document.body.appendChild(menu);
+      document.addEventListener('click', (e) => {
+        if (!menu.hidden && e.target !== menu && !menu.contains(e.target) && e.target !== anchorBtn) {
+          closeVoiceLangMenu();
+        }
+      });
+    }
+
+    const current = getVoiceLangPreference();
+    menu.textContent = '';
+    for (const [code, label] of VOICE_LANG_OPTIONS) {
+      const item = document.createElement('button');
+      item.type = 'button';
+      item.className = 'agy-voice-lang-item';
+      item.setAttribute('role', 'menuitemradio');
+      item.setAttribute('aria-checked', String(code === current));
+      if (code === current) item.classList.add('is-active');
+      item.textContent = label + (code ? ' (' + shortVoiceLangCode(code) + ')' : '');
+      item.addEventListener('click', () => {
+        setVoiceLangPreference(code);
+        closeVoiceLangMenu();
+        showToast('Voice language: ' + label);
+        if (voiceState.listening) {
+          stopVoiceDictation();
+        }
+      });
+      menu.appendChild(item);
+    }
+
+    const rect = anchorBtn.getBoundingClientRect();
+    menu.style.top = Math.max(8, Math.min(window.innerHeight - 270, rect.bottom + 6)) + 'px';
+    menu.style.right = Math.max(8, window.innerWidth - rect.right) + 'px';
+    menu.hidden = false;
+  }
+
+  function makeVoiceToolbarButton(getTerm) {
+    const btn = makeToolbarButton('🎤', 'Voice dictation', 'Voice dictation', () => {
+      if (voiceState.longPressTriggered) {
+        voiceState.longPressTriggered = false;
+        return;
+      }
+      if (voiceState.listening) {
+        stopVoiceDictation();
+      } else {
+        startVoiceDictation(getTerm);
+      }
+    });
+    btn.id = 'agy-voice-btn';
+    btn.setAttribute('aria-pressed', 'false');
+
+    btn.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      openVoiceLangMenu(btn);
+    });
+
+    btn.addEventListener('pointerdown', (e) => {
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      voiceState.longPressTriggered = false;
+      clearTimeout(voiceState.longPressTimer);
+      voiceState.longPressTimer = setTimeout(() => {
+        voiceState.longPressTriggered = true;
+        openVoiceLangMenu(btn);
+      }, VOICE_LONG_PRESS_MS);
+    });
+
+    const cancelLongPress = () => {
+      clearTimeout(voiceState.longPressTimer);
+      voiceState.longPressTimer = 0;
+    };
+    btn.addEventListener('pointerup', cancelLongPress);
+    btn.addEventListener('pointercancel', cancelLongPress);
+    btn.addEventListener('pointerleave', cancelLongPress);
+
+    setTimeout(updateVoiceButtonTitle, 0);
+    return btn;
+  }
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden' && voiceState.listening) {
+      stopVoiceDictation();
+    }
+  });
+  window.addEventListener('pagehide', () => {
+    if (voiceState.listening) {
+      stopVoiceDictation();
+    }
+  });
 
   // ---------------------------------------------------------------------------
   // 7b. Multi-Session Tab Bar & In-DOM Rename/Close Modals (/api/sessions)
@@ -1975,6 +2423,7 @@
           sessionState.activeSession = urlSession;
           saveSessionName(urlSession);
         }
+        reportPresence(false);
       }
 
       const activePresent = sessionState.sessions.some((s) => s.name === sessionState.activeSession);
@@ -2219,7 +2668,101 @@
     } catch (_) {}
   }
 
+  // ---------------------------------------------------------------------------
+  // 10. Focus/Visibility Presence Reporter (for away-only approval push alerts)
+  // ---------------------------------------------------------------------------
+  const PRESENCE_HEARTBEAT_MS = 15000;
+  const presenceClientId = 'c-' + Math.random().toString(36).slice(2, 10) + '-' + Date.now().toString(36);
+  let lastPresenceKey = '';
+  let lastPresenceSentAt = 0;
+
+  function isTerminalFocused() {
+    if (typeof document === 'undefined' || document.visibilityState !== 'visible') {
+      return false;
+    }
+    if (typeof document.hasFocus === 'function' && document.hasFocus()) {
+      return true;
+    }
+    try {
+      if (window.top && window.top !== window && window.top.document && typeof window.top.document.hasFocus === 'function') {
+        return Boolean(window.top.document.hasFocus());
+      }
+    } catch (_) {
+      // Cross-origin parent frame: fall back to visibilityState === 'visible'
+      return true;
+    }
+    return false;
+  }
+
+  function reportPresence(leaving) {
+    const isLeaving = Boolean(leaving);
+    const visible = !isLeaving && typeof document !== 'undefined' && document.visibilityState === 'visible';
+    const focused = !isLeaving && isTerminalFocused();
+    const session = sessionState.activeSession || DEFAULT_SESSION_NAME;
+    const payload = {
+      clientId: presenceClientId,
+      session,
+      visible,
+      focused,
+      leaving: isLeaving,
+    };
+    const key = session + '|' + (visible ? '1' : '0') + '|' + (focused ? '1' : '0') + '|' + (isLeaving ? '1' : '0');
+    const now = Date.now();
+    if (!isLeaving && key === lastPresenceKey && now - lastPresenceSentAt < PRESENCE_HEARTBEAT_MS - 1000) {
+      return;
+    }
+    lastPresenceKey = key;
+    lastPresenceSentAt = now;
+
+    const url = buildIngressUrl('api/presence');
+    const body = JSON.stringify(payload);
+    if (isLeaving || !focused) {
+      if (typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function' && typeof Blob === 'function') {
+        try {
+          if (navigator.sendBeacon(url, new Blob([body], { type: 'application/json' }))) {
+            return;
+          }
+        } catch (_) {}
+      }
+    }
+    if (typeof fetch === 'function') {
+      try {
+        fetch(url, {
+          method: 'POST',
+          credentials: 'same-origin',
+          cache: 'no-store',
+          keepalive: isLeaving || !focused,
+          headers: { 'Content-Type': 'application/json' },
+          body,
+        }).catch(() => {});
+      } catch (_) {}
+    }
+  }
+
+  function startPresenceReporter() {
+    reportPresence(false);
+    document.addEventListener('visibilitychange', () => {
+      reportPresence(document.visibilityState === 'hidden');
+    });
+    window.addEventListener('focus', () => reportPresence(false));
+    window.addEventListener('blur', () => setTimeout(() => reportPresence(false), 50));
+    try {
+      if (window.top && window.top !== window) {
+        window.top.addEventListener('focus', () => reportPresence(false));
+        window.top.addEventListener('blur', () => setTimeout(() => reportPresence(false), 50));
+      }
+    } catch (_) {}
+    window.addEventListener('pagehide', () => reportPresence(true));
+    window.addEventListener('beforeunload', () => reportPresence(true));
+    setInterval(() => {
+      if (isTerminalFocused()) {
+        reportPresence(false);
+      }
+    }, PRESENCE_HEARTBEAT_MS);
+  }
+
   startSessionManager();
+  startPresenceReporter();
   pollForTerm();
   syncSidebarIcon();
   setInterval(pollForTerm, 1000);

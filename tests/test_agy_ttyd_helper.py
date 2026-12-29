@@ -512,6 +512,45 @@ class TestAgyTtydHelper(unittest.TestCase):
             )
             self.assertEqual(res.returncode, 0, f"node --check failed: {res.stderr}")
 
+    def test_url_scheme_hardening_and_voice_dictation_primitives(self):
+        # URL scheme hardening in openUrlSafely
+        self.assertIn("if (!/^https?:\\/\\//i.test(fullUrl)) return null;", self.js_source)
+
+        # Optional voice dictation primitives
+        for token in (
+            "VOICE_LANG_STORAGE_KEY",
+            "agy_voice_lang",
+            "getSpeechRecognitionCtor",
+            "isVoiceDictationSupported",
+            "startVoiceDictation",
+            "stopVoiceDictation",
+            "openVoiceLangMenu",
+            "agy-voice-btn",
+            "agy-voice-bar",
+            "agy-voice-lang-menu",
+        ):
+            self.assertIn(token, self.js_source, f"Missing voice dictation token: {token}")
+
+        # Voice button must be gated on browser support
+        self.assertIn("if (isVoiceDictationSupported()) {", self.js_source)
+
+        # Dictation inserts text with trailing space and never sends \r
+        self.assertIn("sendTermInput(voiceState.getTerm(), clean + ' ');", self.js_source)
+        self.assertNotIn("sendTermInput(voiceState.getTerm(), clean + '\\r')", self.js_source)
+
+    def test_presence_reporter_primitives(self):
+        for token in (
+            "PRESENCE_HEARTBEAT_MS",
+            "isTerminalFocused",
+            "reportPresence",
+            "startPresenceReporter",
+            "api/presence",
+            "sendBeacon",
+            "visibilitychange",
+            "pagehide",
+        ):
+            self.assertIn(token, self.js_source, f"Missing presence reporter token: {token}")
+
 
 if __name__ == "__main__":
     unittest.main()

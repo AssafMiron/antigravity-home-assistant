@@ -29,6 +29,55 @@ const DEFAULT_SESSION_NAME = 'antigravity';
 const SESSION_NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$/;
 const MAX_BODY_BYTES = 8192;
 const TMUX_TIMEOUT_MS = 5000;
+const PRESENCE_TTL_MS = clampInt(process.env.AGY_PRESENCE_TTL_MS, 1000, 300000) || 35000;
+const CLIENT_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
+const MAX_PRESENCE_CLIENTS = 100;
+const presenceClients = new Map();
+
+function prunePresence(now) {
+  const ts = typeof now === 'number' ? now : Date.now();
+  for (const [id, entry] of presenceClients.entries()) {
+    if (!entry || ts - entry.updatedAt > PRESENCE_TTL_MS) {
+      presenceClients.delete(id);
+    }
+  }
+}
+
+function getPresenceSummary(now) {
+  prunePresence(now);
+  const focusedSet = new Set();
+  let activeClients = 0;
+  for (const entry of presenceClients.values()) {
+    if (entry && entry.focused && entry.visible) {
+      activeClients += 1;
+      if (entry.session) {
+        focusedSet.add(entry.session);
+      }
+    }
+  }
+  return {
+    anyFocused: activeClients > 0,
+    focusedSessions: Array.from(focusedSet).sort(),
+    activeClients,
+  };
+}
+
+const INGRESS_ALLOWED_PEERS = new Set([
+  '172.30.32.2',
+  '::ffff:172.30.32.2',
+  '127.0.0.1',
+  '::1',
+  '::ffff:127.0.0.1',
+]);
+
+function isAllowedPeerAddress(addr) {
+  if (typeof addr !== 'string' || !addr.trim()) return false;
+  return INGRESS_ALLOWED_PEERS.has(addr.trim());
+}
+
+function shouldEnforceIngressPeer() {
+  return Boolean(process.env.SUPERVISOR_TOKEN) && (process.env.AGY_ALLOW_ANY_PEER || '').toLowerCase() !== 'true';
+}
 
 function isValidSessionName(name) {
   return typeof name === 'string' && SESSION_NAME_RE.test(name);
@@ -141,6 +190,7 @@ function sendJson(res, statusCode, payload) {
   res.writeHead(statusCode, {
     'Content-Type': 'application/json; charset=utf-8',
     'Cache-Control': 'no-store, no-cache, must-revalidate',
+    'X-Content-Type-Options': 'nosniff',
     'Content-Length': Buffer.byteLength(body),
   });
   res.end(body);
@@ -225,6 +275,57 @@ async function handleApiRequest(req, res, pathname) {
 
   if (pathname === '/api/health' && method === 'GET') {
     sendJson(res, 200, { ok: true, tmuxEnabled: USE_TMUX });
+    return;
+  }
+
+  if (pathname === '/api/presence') {
+    if (method === 'GET') {
+      sendJson(res, 200, getPresenceSummary(Date.now()));
+      return;
+    }
+    if (method === 'POST') {
+      let body;
+      try {
+        body = await readJsonBody(req);
+      } catch (err) {
+        sendJson(res, err.statusCode || 400, { error: err.message });
+        return;
+      }
+      const clientId = typeof body.clientId === 'string' ? body.clientId.trim() : '';
+      if (!CLIENT_ID_RE.test(clientId)) {
+        sendJson(res, 400, { error: 'Invalid clientId.' });
+        return;
+      }
+      const now = Date.now();
+      prunePresence(now);
+      if (body.leaving === true || !body.focused || body.visible === false) {
+        presenceClients.delete(clientId);
+      } else {
+        if (!presenceClients.has(clientId) && presenceClients.size >= MAX_PRESENCE_CLIENTS) {
+          let oldestKey = null;
+          let oldestTs = Infinity;
+          for (const [k, v] of presenceClients.entries()) {
+            if (!v || v.updatedAt < oldestTs) {
+              oldestTs = v ? v.updatedAt : 0;
+              oldestKey = k;
+            }
+          }
+          if (oldestKey !== null) {
+            presenceClients.delete(oldestKey);
+          }
+        }
+        const sessionName = isValidSessionName(body.session) ? body.session : DEFAULT_SESSION_NAME;
+        presenceClients.set(clientId, {
+          session: sessionName,
+          focused: true,
+          visible: true,
+          updatedAt: now,
+        });
+      }
+      sendJson(res, 200, Object.assign({ ok: true }, getPresenceSummary(now)));
+      return;
+    }
+    sendJson(res, 405, { error: 'Method not allowed' });
     return;
   }
 
@@ -419,7 +520,11 @@ function proxyHttpRequest(req, res) {
       headers,
     },
     (proxyRes) => {
-      res.writeHead(proxyRes.statusCode || 502, proxyRes.headers);
+      const respHeaders = Object.assign({}, proxyRes.headers);
+      if (!Object.keys(respHeaders).some((k) => k.toLowerCase() === 'x-content-type-options')) {
+        respHeaders['x-content-type-options'] = 'nosniff';
+      }
+      res.writeHead(proxyRes.statusCode || 502, respHeaders);
       proxyRes.pipe(res);
     }
   );
@@ -458,7 +563,25 @@ function createServer() {
       pathname = '/';
     }
 
-    if (pathname === '/api/health' || pathname === '/api/sessions' || pathname.startsWith('/api/sessions/')) {
+    if (shouldEnforceIngressPeer() && !isAllowedPeerAddress(req.socket && req.socket.remoteAddress)) {
+      if (pathname.startsWith('/api/')) {
+        sendJson(res, 403, { error: 'Forbidden: requests must originate from Home Assistant Ingress.' });
+      } else {
+        res.writeHead(403, {
+          'Content-Type': 'text/plain; charset=utf-8',
+          'X-Content-Type-Options': 'nosniff',
+        });
+        res.end('Forbidden: requests must originate from Home Assistant Ingress.');
+      }
+      return;
+    }
+
+    if (
+      pathname === '/api/health' ||
+      pathname === '/api/presence' ||
+      pathname === '/api/sessions' ||
+      pathname.startsWith('/api/sessions/')
+    ) {
       handleApiRequest(req, res, pathname);
       return;
     }
@@ -471,6 +594,14 @@ function createServer() {
   server.keepAliveTimeout = 65000;
 
   server.on('upgrade', (req, clientSocket, head) => {
+    if (shouldEnforceIngressPeer() && !isAllowedPeerAddress(clientSocket.remoteAddress)) {
+      try {
+        clientSocket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
+      } catch (_) {}
+      clientSocket.destroy();
+      return;
+    }
+
     const upgradeHeader = String((req.headers && req.headers.upgrade) || '').toLowerCase();
     if (upgradeHeader !== 'websocket') {
       try {
@@ -548,6 +679,8 @@ if (require.main === module) {
 module.exports = {
   createServer,
   isValidSessionName,
+  isAllowedPeerAddress,
+  getPresenceSummary,
   generateNextSessionName,
   pickDefaultSession,
 };

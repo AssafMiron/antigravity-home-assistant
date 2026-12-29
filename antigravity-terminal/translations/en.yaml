@@ -26,6 +26,15 @@ configuration:
   auto_backup_before_edit:
     name: Auto-backup YAML Files Before Edit
     description: Automatically save timestamped backups of YAML files in `/data/backups` before Antigravity modifies them.
+  allowed_apps:
+    name: Allowed Connected Apps (Optional)
+    description: Explicit allowlist of Home Assistant app (add-on) slugs that `ha-api app` may inspect or control (`list`, `info`, redacted `logs`, `start`, `stop`, `restart`). Empty by default.
+  notify_services:
+    name: Approval Notification Services (Optional)
+    description: Home Assistant `notify.*` services (e.g., `notify.mobile_app_your_phone`) notified only when Antigravity is waiting for your approval AND you are not focused on the Antigravity terminal. Empty by default (disabled).
+  notify_title:
+    name: Approval Notification Title
+    description: Title used for away-only approval push notifications.
   gemini_api_key:
     name: Gemini API Key (Optional)
     description: Optional Google AI Studio API key (`GEMINI_API_KEY`). Leave blank to sign in interactively with your Google AI plan via OAuth in the terminal.

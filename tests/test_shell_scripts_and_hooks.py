@@ -1387,6 +1387,191 @@ class TestShellScriptsAndHooks(unittest.TestCase):
             )
             self.assertEqual(res.stdout.strip(), oauth_url)
 
+    def test_pre_edit_backup_hardening_traversal_auth_and_secrets(self):
+        hook = ADDON_DIR / "harness/hooks/pre_edit_backup.sh"
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_path = pathlib.Path(tmpdir)
+            backup_root = tmp_path / "backups"
+            env = os.environ.copy()
+            env["HA_AUTO_BACKUP"] = "true"
+            env["HA_BACKUP_ROOT"] = str(backup_root)
+
+            # 1. Traversal to secrets.yaml -> ask (and never backed up)
+            traversal_secrets = str(tmp_path / "sub" / ".." / "secrets.yaml")
+            res = subprocess.run(
+                [str(hook)],
+                input=json.dumps({"toolCall": {"args": {"Path": traversal_secrets}}}),
+                env=env,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertEqual(json.loads(res.stdout)["decision"], "ask")
+
+            # 2. .storage/auth -> force_ask
+            res_auth = subprocess.run(
+                [str(hook)],
+                input=json.dumps({"toolCall": {"args": {"Path": "/config/.storage/auth"}}}),
+                env=env,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertEqual(json.loads(res_auth.stdout)["decision"], "force_ask")
+
+            # 3. options.json -> allow with zero backup created
+            opts_file = tmp_path / "options.json"
+            opts_file.write_text('{"gemini_api_key":"secret"}\n', encoding="utf-8")
+            res_opts = subprocess.run(
+                [str(hook)],
+                input=json.dumps({"toolCall": {"args": {"Path": str(opts_file)}}}),
+                env=env,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertEqual(json.loads(res_opts.stdout)["decision"], "allow")
+            self.assertEqual(list(backup_root.glob("*/*.bak")), [])
+
+    def test_session_start_uses_curl_config_instead_of_argv_token(self):
+        hook = ADDON_DIR / "harness/hooks/session_start.sh"
+        with tempfile.TemporaryDirectory() as tmpdir:
+            bin_dir = pathlib.Path(tmpdir)
+            args_log = bin_dir / "curl_args.log"
+            mock_curl = bin_dir / "curl"
+            mock_curl.write_text(
+                '#!/usr/bin/env bash\n'
+                f'printf "%s\\n" "$@" >> "{args_log}"\n'
+                'for arg in "$@"; do\n'
+                '  case "$arg" in\n'
+                '    */config) echo \'{"version":"2026.12.0"}\'; exit 0 ;;\n'
+                '    */states) echo \'[{"entity_id":"light.a"}]\'; exit 0 ;;\n'
+                '  esac\n'
+                'done\n',
+                encoding="utf-8",
+            )
+            mock_curl.chmod(mock_curl.stat().st_mode | stat.S_IEXEC)
+
+            env = os.environ.copy()
+            env["PATH"] = f"{bin_dir}:{env.get('PATH', '')}"
+            env["SUPERVISOR_TOKEN"] = "super-secret-token-xyz"
+            env["HA_CACHE_FILE"] = f"{tmpdir}/ha_entity_cache.tsv"
+
+            subprocess.run([str(hook)], input="{}", env=env, capture_output=True, text=True, check=True)
+            logged = args_log.read_text(encoding="utf-8")
+            self.assertIn("-K", logged.splitlines())
+            self.assertNotIn("super-secret-token-xyz", logged)
+
+    def test_ha_api_validation_and_app_controls(self):
+        ha_api = ADDON_DIR / "rootfs/usr/local/bin/ha-api"
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_path = pathlib.Path(tmpdir)
+            args_log = tmp_path / "curl_args.log"
+            options_file = tmp_path / "options.json"
+            options_file.write_text(
+                json.dumps({"allowed_apps": ["5c53de3b_esphome"]}),
+                encoding="utf-8",
+            )
+            mock_curl = tmp_path / "curl"
+            mock_curl.write_text(
+                '#!/usr/bin/env bash\n'
+                f'printf "%s\\n" "$@" >> "{args_log}"\n'
+                'LAST="${!#}"\n'
+                'case "$LAST" in\n'
+                '  */addons)\n'
+                '    echo \'{"data":{"addons":[{"slug":"5c53de3b_esphome","state":"started","version":"2026.10.0","name":"ESPHome"},{"slug":"other_addon","state":"started","version":"1.0","name":"Other"}]}}\'\n'
+                '    ;;\n'
+                '  */addons/5c53de3b_esphome/info)\n'
+                '    echo \'{"data":{"slug":"5c53de3b_esphome","name":"ESPHome","version":"2026.10.0","state":"started","hostname":"5c53de3b-esphome","ingress_port":6052,"ip_address":"172.30.33.10","url":"","options":{"password":"MUST_NOT_LEAK","port":6052}}}\'\n'
+                '    ;;\n'
+                '  */addons/5c53de3b_esphome/logs)\n'
+                '    printf "Bearer abc.def.ghi\\nGET /private_1234567890abcdef/mcp\\n?token=s3cr3t&api_key=k999\\n"\n'
+                '    ;;\n'
+                '  */addons/5c53de3b_esphome/restart)\n'
+                '    echo \'{"result":"ok"}\'\n'
+                '    ;;\n'
+                '  *)\n'
+                '    echo \'{}\'\n'
+                '    ;;\n'
+                'esac\n',
+                encoding="utf-8",
+            )
+            mock_curl.chmod(mock_curl.stat().st_mode | stat.S_IEXEC)
+
+            env = os.environ.copy()
+            env["PATH"] = f"{tmp_path}:{env.get('PATH', '')}"
+            env["HA_CURL_BIN"] = str(mock_curl)
+            env["SUPERVISOR_TOKEN"] = "tok-must-stay-out-of-argv"
+            env["HA_OPTIONS_PATH"] = str(options_file)
+
+            # validate_dotted_id rejects bad IDs
+            for cmd_args in (
+                ["toggle", "light;rm"],
+                ["state", "no_dot"],
+                ["call", "badtarget"],
+                ["quick-call", "light.turn_on", "bad_entity"],
+            ):
+                bad = subprocess.run([str(ha_api), *cmd_args], env=env, capture_output=True, text=True, check=False)
+                self.assertNotEqual(bad.returncode, 0, f"Expected failure for {cmd_args}")
+                self.assertIn("Error: invalid", bad.stderr)
+
+            # app list returns only allowlisted addon
+            res_list = subprocess.run([str(ha_api), "app", "list"], env=env, capture_output=True, text=True, check=True)
+            self.assertIn("5c53de3b_esphome", res_list.stdout)
+            self.assertNotIn("other_addon", res_list.stdout)
+
+            # app info exposes option_keys only, never values
+            res_info = subprocess.run(
+                [str(ha_api), "app", "info", "5c53de3b_esphome"],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            info_obj = json.loads(res_info.stdout)
+            self.assertEqual(info_obj["option_keys"], ["password", "port"])
+            self.assertNotIn("MUST_NOT_LEAK", res_info.stdout)
+
+            # app logs redacts secrets and caps tail
+            res_logs = subprocess.run(
+                [str(ha_api), "app", "logs", "5c53de3b_esphome", "--tail", "999"],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertIn("Bearer [REDACTED]", res_logs.stdout)
+            self.assertIn("/private_[REDACTED]", res_logs.stdout)
+            self.assertIn("?token=[REDACTED]", res_logs.stdout)
+            self.assertIn("api_key=[REDACTED]", res_logs.stdout)
+            self.assertNotIn("abc.def.ghi", res_logs.stdout)
+            self.assertNotIn("s3cr3t", res_logs.stdout)
+            self.assertNotIn("k999", res_logs.stdout)
+
+            # app restart succeeds for allowlisted slug
+            res_restart = subprocess.run(
+                [str(ha_api), "app", "restart", "5c53de3b_esphome"],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertEqual(json.loads(res_restart.stdout), {"result": "ok"})
+
+            # app rejects non-allowlisted and self slugs
+            for bad_slug in ("other_addon", "antigravity_terminal", "abc_antigravity_terminal", "self"):
+                res_bad = subprocess.run(
+                    [str(ha_api), "app", "info", bad_slug],
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertNotEqual(res_bad.returncode, 0)
+
+            # SUPERVISOR_TOKEN must never appear in curl argv
+            self.assertNotIn("tok-must-stay-out-of-argv", args_log.read_text(encoding="utf-8"))
+
 
 if __name__ == "__main__":
     unittest.main()

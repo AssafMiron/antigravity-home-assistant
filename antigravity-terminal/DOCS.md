@@ -27,6 +27,9 @@
 | `default_effort` | `low` | Default reasoning effort level for `agy` (`low`, `medium`, `high`, `xhigh`, or `default`). `low` keeps routine smart-home commands fast and economical (falling back to `medium` if `low` isn't available for the selected model). |
 | `enable_safety_hooks` | `true` | Enable Home Assistant lifecycle hooks (`SessionStart` context injection + `PreToolUse` YAML backup & registry protection). |
 | `auto_backup_before_edit` | `true` | Automatically save timestamped backups of modified files under `/data/backups/YYYY-MM-DD/`. |
+| `allowed_apps` | `[]` | Explicit allowlist of Home Assistant app (add-on) slugs that `ha-api app` may inspect or control (empty / default off). |
+| `notify_services` | `[]` | Home Assistant `notify.*` services (e.g., `notify.mobile_app_your_phone`) alerted only when `agy` is waiting for approval AND you are not focused on the Antigravity terminal. |
+| `notify_title` | `"Antigravity"` | Title used for away-only approval push notifications. |
 | `gemini_api_key` | `""` | Optional Google AI Studio API key (`GEMINI_API_KEY`). Leave empty for interactive OAuth login. |
 
 ## Built-in CLI Helpers (`ha-api` & `ha`)
@@ -62,6 +65,10 @@ ha-api version
 # Live Core check and hot-reload without restarting HA
 ha-api check
 ha-api reload automations # or: scripts, scenes, helpers, templates, lovelace, all
+
+# Optional allowlisted app (add-on) inspection/control (requires `allowed_apps`)
+ha-api app list
+ha-api app logs 5c53de3b_esphome --tail 50
 ```
 
 ## Built-in Skills & Token-Efficient Workflows
@@ -110,7 +117,16 @@ The terminal retains up to **50,000 lines** of conversation and command history 
 
 - **Desktop**: Use your mouse wheel or trackpad to scroll up through earlier prompts and full YAML diffs; scrolling back down to the bottom automatically exits scroll mode (`SCROLL` badge in the status bar disappears). Hold `Option` (macOS) or `Shift` (Windows/Linux) while dragging to select text natively, or drag normally to copy via OSC 52.
 - **Mobile Touch & Zoom**: Swipe up/down with one finger to scroll smoothly (swiping down to read older output automatically hides the on-screen keyboard so more lines fit on screen). Mobile devices default to a compact `11px` font size and remember your zoom preference per device.
-- **Floating Controls (`↕`)**: Use the collapsible top-right toolbar for **Page Up (`▲`)**, **Page Down (`▼`)**, **Jump to Bottom (`⤓`)**, **Redraw (`⟳`)**, **Zoom (`A−`/`A+`)**, **`Ctrl+O`** (expand/collapse tool and diff output inside `agy`), **`⇧Tab`**, **`Esc`**, arrow/Enter keys, and keyboard toggle (`⌨`).
+- **Floating Controls (`↕`)**: Use the collapsible top-right toolbar for **Page Up (`▲`)**, **Page Down (`▼`)**, **Jump to Bottom (`⤓`)**, **Redraw (`⟳`)**, **Zoom (`A−`/`A+`)**, **`Ctrl+O`** (expand/collapse tool and diff output inside `agy`), **`⇧Tab`**, **`Esc`**, arrow/Enter keys, and keyboard toggle (`⌨`). When supported by the browser/WebView (secure context + Web Speech API), an optional **Voice Dictation (`🎤`)** button also appears to insert transcribed text without auto-sending (right-click or long-press to choose language; auto-hidden on unsupported WebViews or plain HTTP LAN connections).
+
+## Approval Push Notifications (Away-Only)
+
+Configure one or more `notify.*` services in `notify_services` (for example `notify.mobile_app_your_phone`) to receive a Home Assistant push notification **only** when:
+
+1. Antigravity (`agy`) is actively waiting for your approval (`tool_confirmation_pending: true` reported via `agy`'s `statusLine` hook with `stack_with_default: true` and zero visual change), **and**
+2. No open browser or Home Assistant Companion App view is currently focused on the Antigravity terminal (tracked live via `/api/presence`).
+
+Companion App services (`mobile_app_*`) automatically include `clickAction` / `url` deep-links back to the Antigravity sidebar panel and per-conversation deduplication tags so repeated state updates never spam your phone.
 
 ## Restoring Automatic Backups
 

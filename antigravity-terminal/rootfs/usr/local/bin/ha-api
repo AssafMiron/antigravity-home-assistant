@@ -8,6 +8,7 @@ set -eo pipefail
 
 API_BASE="${HA_API_BASE:-http://supervisor/core/api}"
 SUP_BASE="${HA_SUP_BASE:-http://supervisor}"
+OPTIONS_FILE="${HA_OPTIONS_PATH:-/data/options.json}"
 CACHE_FILE="${HA_CACHE_FILE:-/tmp/ha_entity_cache.tsv}"
 CACHE_TTL_SEC="${HA_CACHE_TTL:-120}"
 HA_CLI_BIN="${HA_CLI_BIN:-ha}"
@@ -52,10 +53,38 @@ find_validators_dir() {
 
 auth_curl() {
     require_supervisor_token
-    curl -fsSL \
-        -H "Authorization: Bearer ${SUPERVISOR_TOKEN}" \
+    "${HA_CURL_BIN}" -fsSL \
+        -K <(printf 'header = "Authorization: Bearer %s"\n' "${SUPERVISOR_TOKEN}") \
         -H "Content-Type: application/json" \
         "$@"
+}
+
+validate_dotted_id() {
+    local val="$1"
+    local label="$2"
+    if [[ ! "${val}" =~ ^[a-zA-Z0-9_]+\.[a-zA-Z0-9_]+$ ]]; then
+        echo "Error: invalid ${label}: '${val}'" >&2
+        exit 1
+    fi
+}
+
+require_allowed_app() {
+    local slug="$1"
+    if [[ ! "${slug}" =~ ^[a-z0-9][a-z0-9_-]{0,127}$ ]] || [ "${slug}" = "self" ] || [ "${slug}" = "antigravity_terminal" ] || [[ "${slug}" =~ _antigravity_terminal$ ]]; then
+        echo "Error: invalid app slug '${slug}'" >&2
+        exit 1
+    fi
+    if [ ! -f "${OPTIONS_FILE}" ] || ! jq -e --arg s "${slug}" '(.allowed_apps // []) | index($s) != null' "${OPTIONS_FILE}" >/dev/null 2>&1; then
+        echo "Error: app '${slug}' is not enabled in allowed_apps. Add it to allowed_apps in Add-on Configuration." >&2
+        exit 1
+    fi
+}
+
+redact_app_logs() {
+    sed -E \
+        -e 's/([Bb][Ee][Aa][Rr][Ee][Rr][[:space:]]+)[A-Za-z0-9._~+\/=-]+/\1[REDACTED]/g' \
+        -e 's/\/private_[A-Za-z0-9_-]{8,}/\/private_[REDACTED]/g' \
+        -e 's/([?&]([Tt][Oo][Kk][Ee][Nn]|[Aa][Cc][Cc][Ee][Ss][Ss]_[Tt][Oo][Kk][Ee][Nn]|[Aa][Pp][Ii]_[Kk][Ee][Yy]|[Kk][Ee][Yy]|[Ss][Ee][Cc][Rr][Ee][Tt]|[Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd])=)[^&#[:space:]]+/\1[REDACTED]/g'
 }
 
 format_tsv() {
@@ -120,6 +149,7 @@ Commands:
   error-log                      Alias for logs
   dashboards                     List Lovelace dashboards and views
   cache [refresh|show]           Inspect or update local entity cache (/tmp/ha_entity_cache.tsv)
+  app <subcommand> [args]        Interact with allowlisted Home Assistant apps (list|info|logs|start|stop|restart)
   raw <GET|POST> <endpoint> [d]  Make a raw request to http://supervisor/core/api/<endpoint>
 
 Examples:
@@ -143,6 +173,7 @@ case "${CMD}" in
     toggle)
         require_supervisor_token
         ENTITY="${1:?Error: entity_id required (e.g. ha-api toggle light.kitchen)}"
+        validate_dotted_id "${ENTITY}" "entity_id"
         DOMAIN="${ENTITY%%.*}"
         PAYLOAD=$(jq -n --arg ent "${ENTITY}" '{entity_id: $ent}')
         
@@ -171,7 +202,11 @@ case "${CMD}" in
     quick-call)
         require_supervisor_token
         TARGET="${1:?Error: domain.service required (e.g. ha-api quick-call light.turn_on light.living_room)}"
+        validate_dotted_id "${TARGET}" "domain.service"
         ENTITY="${2:-}"
+        if [ -n "${ENTITY}" ]; then
+            validate_dotted_id "${ENTITY}" "entity_id"
+        fi
         DOMAIN="${TARGET%%.*}"
         SERVICE="${TARGET#*.}"
         if [ -n "${ENTITY}" ]; then
@@ -218,6 +253,7 @@ case "${CMD}" in
 
     state)
         ENTITY_ID="${1:?Error: entity_id required (e.g. ha-api state light.living_room)}"
+        validate_dotted_id "${ENTITY_ID}" "entity_id"
         auth_curl "${API_BASE}/states/${ENTITY_ID}" | jq .
         ;;
 
@@ -251,6 +287,7 @@ case "${CMD}" in
 
     call)
         TARGET="${1:?Error: domain.service required (e.g. light.turn_on)}"
+        validate_dotted_id "${TARGET}" "domain.service"
         PAYLOAD="${2:-{}}"
         DOMAIN="${TARGET%%.*}"
         SERVICE="${TARGET#*.}"
@@ -518,7 +555,7 @@ PYEOF
         PAYLOAD=$(jq -n --arg id "${ENTRY_ID}" '{entry_id: $id}')
         RESPONSE=$(
             "${HA_CURL_BIN}" -sS -w $'\n%{http_code}' --max-time 15 -X POST \
-                -H "Authorization: Bearer ${SUPERVISOR_TOKEN}" \
+                -K <(printf 'header = "Authorization: Bearer %s"\n' "${SUPERVISOR_TOKEN}") \
                 -H "Content-Type: application/json" \
                 -d "${PAYLOAD}" \
                 "${API_BASE}/services/homeassistant/reload_config_entry"
@@ -594,6 +631,68 @@ PYEOF
                 ;;
             *)
                 echo "Usage: ha-api cache [refresh|show]"
+                ;;
+        esac
+        ;;
+
+    app)
+        SUB="${1:-list}"
+        shift || true
+        case "${SUB}" in
+            list)
+                if [ ! -f "${OPTIONS_FILE}" ]; then
+                    echo "No connected apps enabled. Add app slugs to allowed_apps in Add-on Configuration."
+                    exit 0
+                fi
+                ALLOWED_JSON=$(jq -c '.allowed_apps // []' "${OPTIONS_FILE}" 2>/dev/null || echo '[]')
+                if [ "${ALLOWED_JSON}" = "[]" ]; then
+                    echo "No connected apps enabled. Add app slugs to allowed_apps in Add-on Configuration."
+                    exit 0
+                fi
+                auth_curl "${SUP_BASE}/addons" | jq -r --argjson allowed "${ALLOWED_JSON}" '
+                    .data.addons[]
+                    | select((.slug as $s | $allowed | index($s)) != null)
+                    | "\(.slug)\t\(.state)\t\(.version)\t\(.name)"
+                ' | awk -F'\t' '{ printf "%-32s %-10s %-12s %s\n", $1, $2, $3, $4 }'
+                ;;
+            info)
+                SLUG="${1:?Error: app slug required (e.g. ha-api app info 5c53de3b_esphome)}"
+                require_allowed_app "${SLUG}"
+                auth_curl "${SUP_BASE}/addons/${SLUG}/info" | jq '.data | {slug, name, version, state, hostname, ingress_port, ip_address, url, option_keys: ((.options // {}) | keys)}'
+                ;;
+            logs)
+                SLUG="${1:?Error: app slug required (e.g. ha-api app logs 5c53de3b_esphome)}"
+                shift || true
+                require_allowed_app "${SLUG}"
+                TAIL_LINES=50
+                while [ "$#" -gt 0 ]; do
+                    case "$1" in
+                        --tail|-n)
+                            TAIL_LINES="${2:-50}"
+                            shift 2 || shift
+                            ;;
+                        *)
+                            shift
+                            ;;
+                    esac
+                done
+                if [[ ! "${TAIL_LINES}" =~ ^[0-9]+$ ]] || [ "${TAIL_LINES}" -lt 1 ]; then
+                    echo "Error: --tail must be a positive integer" >&2
+                    exit 1
+                fi
+                if [ "${TAIL_LINES}" -gt 200 ]; then
+                    TAIL_LINES=200
+                fi
+                auth_curl "${SUP_BASE}/addons/${SLUG}/logs" | tail -n "${TAIL_LINES}" | redact_app_logs
+                ;;
+            start|stop|restart)
+                SLUG="${1:?Error: app slug required (e.g. ha-api app ${SUB} 5c53de3b_esphome)}"
+                require_allowed_app "${SLUG}"
+                auth_curl -X POST "${SUP_BASE}/addons/${SLUG}/${SUB}" | jq -c .
+                ;;
+            *)
+                echo "Usage: ha-api app <list|info <slug>|logs <slug> [--tail N]|start <slug>|stop <slug>|restart <slug>>" >&2
+                exit 1
                 ;;
         esac
         ;;

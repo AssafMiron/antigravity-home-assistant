@@ -495,6 +495,124 @@ class TestSessionProxy(unittest.TestCase):
                 if proc.stderr:
                     proc.stderr.close()
 
+    def test_ingress_peer_allowlist_and_nosniff_headers(self):
+        script = (
+            f"const p = require({str(PROXY_BIN)!r});"
+            "console.log(JSON.stringify({"
+            "  ha: p.isAllowedPeerAddress('172.30.32.2'),"
+            "  ha6: p.isAllowedPeerAddress('::ffff:172.30.32.2'),"
+            "  lo4: p.isAllowedPeerAddress('127.0.0.1'),"
+            "  lo6: p.isAllowedPeerAddress('::1'),"
+            "  lo6m: p.isAllowedPeerAddress('::ffff:127.0.0.1'),"
+            "  lan: p.isAllowedPeerAddress('192.168.1.50'),"
+            "  priv: p.isAllowedPeerAddress('10.0.0.5'),"
+            "  empty: p.isAllowedPeerAddress(''),"
+            "}));"
+        )
+        res = subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True)
+        out = json.loads(res.stdout)
+        self.assertTrue(out["ha"])
+        self.assertTrue(out["ha6"])
+        self.assertTrue(out["lo4"])
+        self.assertTrue(out["lo6"])
+        self.assertTrue(out["lo6m"])
+        self.assertFalse(out["lan"])
+        self.assertFalse(out["priv"])
+        self.assertFalse(out["empty"])
+
+        upstream_port = get_free_port()
+        upstream = MockUpstreamTtyd(upstream_port)
+        upstream.start()
+        proc = None
+        try:
+            proc, proxy_port = self._start_proxy(
+                {
+                    "AGY_TTYD_HOST": "127.0.0.1",
+                    "AGY_TTYD_PORT": str(upstream_port),
+                    "SUPERVISOR_TOKEN": "test-supervisor-token",
+                }
+            )
+            conn = http.client.HTTPConnection("127.0.0.1", proxy_port, timeout=5)
+            conn.request("GET", "/api/health")
+            resp = conn.getresponse()
+            resp.read()
+            self.assertEqual(resp.status, 200)
+            self.assertEqual(resp.getheader("X-Content-Type-Options"), "nosniff")
+            conn.close()
+
+            conn = http.client.HTTPConnection("127.0.0.1", proxy_port, timeout=5)
+            conn.request("GET", "/hello")
+            resp = conn.getresponse()
+            body = resp.read().decode("utf-8")
+            self.assertEqual(resp.status, 200)
+            self.assertEqual(body, "UPSTREAM_OK:/hello")
+            self.assertEqual(resp.getheader("X-Content-Type-Options"), "nosniff")
+            conn.close()
+        finally:
+            upstream.stop()
+            if proc is not None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                if proc.stdout:
+                    proc.stdout.close()
+                if proc.stderr:
+                    proc.stderr.close()
+
+    def test_presence_api_tracks_focused_clients(self):
+        proc = None
+        try:
+            proc, proxy_port = self._start_proxy(
+                {
+                    "AGY_TTYD_HOST": "127.0.0.1",
+                    "AGY_TTYD_PORT": str(get_free_port()),
+                    "AGY_USE_TMUX": "true",
+                }
+            )
+            status, data = http_json(proxy_port, "GET", "/api/presence")
+            self.assertEqual(status, 200)
+            self.assertFalse(data["anyFocused"])
+            self.assertEqual(data["focusedSessions"], [])
+            self.assertEqual(data["activeClients"], 0)
+
+            status, _ = http_json(proxy_port, "POST", "/api/presence", {"clientId": "bad id!", "focused": True})
+            self.assertEqual(status, 400)
+
+            status, data = http_json(
+                proxy_port,
+                "POST",
+                "/api/presence",
+                {"clientId": "tab-1", "session": "antigravity", "visible": True, "focused": True},
+            )
+            self.assertEqual(status, 200)
+            self.assertTrue(data["anyFocused"])
+            self.assertEqual(data["focusedSessions"], ["antigravity"])
+            self.assertEqual(data["activeClients"], 1)
+
+            status, data = http_json(
+                proxy_port,
+                "POST",
+                "/api/presence",
+                {"clientId": "tab-1", "session": "antigravity", "visible": False, "focused": False, "leaving": True},
+            )
+            self.assertEqual(status, 200)
+            self.assertFalse(data["anyFocused"])
+            self.assertEqual(data["focusedSessions"], [])
+            self.assertEqual(data["activeClients"], 0)
+        finally:
+            if proc is not None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                if proc.stdout:
+                    proc.stdout.close()
+                if proc.stderr:
+                    proc.stderr.close()
+
 
 if __name__ == "__main__":
     unittest.main()

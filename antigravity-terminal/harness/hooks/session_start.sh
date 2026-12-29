@@ -21,10 +21,10 @@ HA_CONF_DIR="/homeassistant"
 [ ! -d "${HA_CONF_DIR}" ] && [ -d "/config" ] && HA_CONF_DIR="/config"
 
 if [ -n "${SUPERVISOR_TOKEN}" ]; then
-    HA_VERSION=$(curl -fsSL -m 3 -H "Authorization: Bearer ${SUPERVISOR_TOKEN}" http://supervisor/core/api/config 2>/dev/null | jq -r '.version // "unknown"' 2>/dev/null || echo "unknown")
+    HA_VERSION=$(curl -fsSL -m 3 -K <(printf 'header = "Authorization: Bearer %s"\n' "${SUPERVISOR_TOKEN}") http://supervisor/core/api/config 2>/dev/null | jq -r '.version // "unknown"' 2>/dev/null || echo "unknown")
     
     # Warm up local entity cache so the first ha-api lookup hits the cache (full TTL)
-    RAW_STATES=$(curl -fsSL -m 4 -H "Authorization: Bearer ${SUPERVISOR_TOKEN}" http://supervisor/core/api/states 2>/dev/null || echo "[]")
+    RAW_STATES=$(curl -fsSL -m 4 -K <(printf 'header = "Authorization: Bearer %s"\n' "${SUPERVISOR_TOKEN}") http://supervisor/core/api/states 2>/dev/null || echo "[]")
     ENTITY_COUNT=$(echo "${RAW_STATES}" | jq 'length' 2>/dev/null || echo "unknown")
     
     if [ "${ENTITY_COUNT}" != "unknown" ] && [ "${ENTITY_COUNT}" -gt 0 ]; then

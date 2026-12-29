@@ -1,5 +1,27 @@
 # Changelog
 
+## 1.0.8
+
+- **Security Hardening & Harness Improvements** *(inspired by [`BarYamin/antigravity-mobile-addon`](https://github.com/BarYamin/antigravity-mobile-addon) — thank you for the ideas and MIT-licensed upstream watcher pattern!)*:
+  - **Hardened `pre_edit_backup.sh`**: Canonicalizes paths (`realpath -m` with Python fallback) before matching protected files, extends `force_ask` protection to `.storage/auth` and `.storage/auth_provider*`, locks `/data/backups` to `0700` with `umask 077` copies, and never copies `secrets.yaml`, `.storage/auth*`, `antigravity-oauth-token`, or `options.json` into backups.
+  - **Token & Input Hardening (`ha-api` & `session_start.sh`)**: Passes `SUPERVISOR_TOKEN` to `curl` via `-K <(...)` instead of `-H` command-line arguments so tokens never appear in process listings, and validates dotted `entity_id` / `domain.service` identifiers (`validate_dotted_id`) in `toggle`, `quick-call`, `state`, and `call`.
+  - **Allowlisted `ha-api app` Commands**: Added opt-in `allowed_apps` add-on option (default `[]` / off) gating `ha-api app <list|info|logs|start|stop|restart> [slug]`, returning only `option_keys` (never option values) from `info`, capping `--tail` at `200`, rejecting self-slug (`antigravity_terminal`), and redacting `Bearer` tokens, `/private_*` paths, and sensitive query parameters from logs.
+  - **Environment & Container Hardening (`00-setup-antigravity.sh` & `Dockerfile`)**: Shell-escaped (`printf '%q'`) and wrote `/etc/profile.d/antigravity-ha.sh` atomically with `umask 077` / `chmod 600`; set `chmod 700 /data/backups`; pinned `YQ_VERSION=v4.45.4`, `yamllint==1.37.1`, and `requests==2.32.3` in `Dockerfile`.
+  - **Nested `sbox` Sandbox Fix (`enableTerminalSandbox: false`)**: Automatically ensures `"enableTerminalSandbox": false` in `/data/.gemini/antigravity-cli/settings.json` (atomic `0o600` write preserving existing keys) because HA OS Docker AppArmor/seccomp blocks nested user namespaces.
+  - **Ingress Peer-IP Filtering & Headers (`agy-session-proxy`)**: Enforces Home Assistant Ingress peer-IP allowlisting (`172.30.32.2` and loopback) on HTTP and WebSocket upgrade requests when `SUPERVISOR_TOKEN` is set (overridable with `AGY_ALLOW_ANY_PEER=true`), and adds `X-Content-Type-Options: nosniff` to API and proxied HTTP responses.
+  - **URL Scheme Validation (`agy-ttyd-helper.js`)**: Restricts `openUrlSafely()` strictly to `http://` and `https://` URLs.
+  - **`GEMINI.md` File Reference Rule**: Formats workspace/add-on/config file references as inline code rather than unreachable browser `file://` links.
+- **Optional Browser Voice Dictation (`agy-ttyd-helper.js`)**:
+  - Added an opt-in, zero-dependency **`🎤`** voice dictation button in the floating terminal toolbar when supported by the browser/WebView (secure context + `SpeechRecognition` / `webkitSpeechRecognition`; cleanly auto-hidden on unsupported WebViews or plain HTTP LAN connections).
+  - Supports continuous dictation with live interim preview pill, 4s post-speech silence auto-pause, right-click / long-press language selector (`agy_voice_lang` in `localStorage`), automatic stop on tab hide, and clear error toasts. Transcribed text is inserted into the terminal without `\r` (never auto-sends).
+- **Automated Upstream `agy` Release Watcher** *(adapted from [`BarYamin/antigravity-mobile-addon`](https://github.com/BarYamin/antigravity-mobile-addon))*:
+  - Added `.github/workflows/watch-agy-upstream.yml`, `.github/scripts/probe_agy_upstream.py`, and `.github/agy-baseline.json` (`1.6.5`) to check Google's `agy` release manifest daily, verify SHA-512, diff CLI/ACP flags and changelog highlights unauthenticated, and open a deduplicated GitHub tracking issue on new releases.
+  - Extended `.github/workflows/ci.yml` syntax checks to cover `.github/scripts/probe_agy_upstream.py`, `agy-approval-notifier`, and `agy-session-proxy`.
+- **Away-Only Approval Push Notifications** *(notification & Companion App deep-link concept inspired by [`BarYamin/antigravity-mobile-addon`](https://github.com/BarYamin/antigravity-mobile-addon))*:
+  - Added opt-in `notify_services` (`[]`) and `notify_title` (`"Antigravity"`) add-on options.
+  - Added `/api/presence` focus tracking in `agy-session-proxy` and a lightweight `visibilitychange`/`focus`/`blur`/`pagehide` + `sendBeacon` presence reporter in `agy-ttyd-helper.js`.
+  - Added `/usr/local/bin/agy-approval-notifier` (wired safely into `agy`'s `statusLine` with `stack_with_default: true` and empty stdout in `00-setup-antigravity.sh` without overwriting user-custom statuslines) to send deduplicated, secret-redacted HA notifications **only** when `tool_confirmation_pending` is `true` AND no client is focused on the Antigravity terminal.
+
 ## 1.0.7
 
 - **Multiple Persistent Antigravity Sessions**:
