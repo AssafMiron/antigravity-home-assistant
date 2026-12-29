@@ -1,5 +1,5 @@
 name: Antigravity Terminal
-version: "1.0.7"
+version: "1.0.8"
 slug: antigravity_terminal
 description: "Google Antigravity CLI web terminal for Home Assistant — build automations, Lovelace dashboards, and troubleshoot issues directly in HA."
 url: "https://github.com/assafmiron/antigravity-home-assistant"
@@ -32,6 +32,7 @@ options:
   default_effort: "low"
   enable_safety_hooks: true
   auto_backup_before_edit: true
+  allowed_apps: []
   gemini_api_key: ""
 schema:
   auto_launch_agy: bool
@@ -43,4 +44,6 @@ schema:
   default_effort: "list(low|medium|high|xhigh|default)"
   enable_safety_hooks: bool
   auto_backup_before_edit: bool
+  allowed_apps:
+    - str
   gemini_api_key: "password?"

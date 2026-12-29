@@ -20,6 +20,7 @@ To keep responses lightning fast, accurate, and low-cost:
 - **Never Dump Full State Tables or Unfiltered Logs**: Always pass `--compact` to `ha-api states` and `--tail 30 --level error` to `ha-api logs`.
 - **Check `.HA_VERSION` Before Using New Syntax**: Run `ha-api version` or check `/homeassistant/.HA_VERSION` before using version-gated features (`2026.7+` purpose-specific triggers, `2026.11+` `target: exclude:` and blueprint `visible:`).
 - **Concise Pre-Approval Summaries**: Before requesting user confirmation to modify `automations.yaml`, `scripts.yaml`, `scenes.yaml`, `configuration.yaml`, or Lovelace dashboards, print a brief, scannable summary (3–6 short bullets: target file, automation/entity name, and exact trigger, condition, and action changes) right above the approval prompt so the user can review the full change at a glance — especially on mobile screens.
+- **File References in Chat**: Format workspace, add-on, and config file references as inline code (e.g., `README.md`, `automations.yaml`) instead of `file://` links, since local container paths are not reachable in the browser.
 
 ---
 
@@ -67,6 +68,7 @@ When executing terminal commands (such as via `run_command`):
 - `ha-api reload <automations|scripts|scenes|groups|themes|helpers|templates|lovelace|all>` — Hot-reload without Core restart.
 - `ha-api logs [--tail N] [--level L]` — Filtered Core error log.
 - `ha-api cache [refresh|show]` — Check or force-refresh the local entity TSV cache.
+- `ha-api app <list|info|logs|start|stop|restart> [slug]` — Inspect or control Home Assistant apps explicitly enabled in Add-on Configuration (`allowed_apps`, default off).
 
 ### B. `ha` (Supervisor CLI)
 - `ha core check` — Full Core configuration check.

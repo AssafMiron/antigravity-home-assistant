@@ -26,6 +26,9 @@ configuration:
   auto_backup_before_edit:
     name: Auto-backup YAML Files Before Edit
     description: Automatically save timestamped backups of YAML files in `/data/backups` before Antigravity modifies them.
+  allowed_apps:
+    name: Allowed Connected Apps (Optional)
+    description: Explicit allowlist of Home Assistant app (add-on) slugs that `ha-api app` may inspect or control (`list`, `info`, redacted `logs`, `start`, `stop`, `restart`). Empty by default.
   gemini_api_key:
     name: Gemini API Key (Optional)
     description: Optional Google AI Studio API key (`GEMINI_API_KEY`). Leave blank to sign in interactively with your Google AI plan via OAuth in the terminal.
