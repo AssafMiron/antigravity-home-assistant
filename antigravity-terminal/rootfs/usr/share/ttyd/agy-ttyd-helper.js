@@ -2423,6 +2423,7 @@
           sessionState.activeSession = urlSession;
           saveSessionName(urlSession);
         }
+        reportPresence(false);
       }
 
       const activePresent = sessionState.sessions.some((s) => s.name === sessionState.activeSession);
@@ -2667,7 +2668,101 @@
     } catch (_) {}
   }
 
+  // ---------------------------------------------------------------------------
+  // 10. Focus/Visibility Presence Reporter (for away-only approval push alerts)
+  // ---------------------------------------------------------------------------
+  const PRESENCE_HEARTBEAT_MS = 15000;
+  const presenceClientId = 'c-' + Math.random().toString(36).slice(2, 10) + '-' + Date.now().toString(36);
+  let lastPresenceKey = '';
+  let lastPresenceSentAt = 0;
+
+  function isTerminalFocused() {
+    if (typeof document === 'undefined' || document.visibilityState !== 'visible') {
+      return false;
+    }
+    if (typeof document.hasFocus === 'function' && document.hasFocus()) {
+      return true;
+    }
+    try {
+      if (window.top && window.top !== window && window.top.document && typeof window.top.document.hasFocus === 'function') {
+        return Boolean(window.top.document.hasFocus());
+      }
+    } catch (_) {
+      // Cross-origin parent frame: fall back to visibilityState === 'visible'
+      return true;
+    }
+    return false;
+  }
+
+  function reportPresence(leaving) {
+    const isLeaving = Boolean(leaving);
+    const visible = !isLeaving && typeof document !== 'undefined' && document.visibilityState === 'visible';
+    const focused = !isLeaving && isTerminalFocused();
+    const session = sessionState.activeSession || DEFAULT_SESSION_NAME;
+    const payload = {
+      clientId: presenceClientId,
+      session,
+      visible,
+      focused,
+      leaving: isLeaving,
+    };
+    const key = session + '|' + (visible ? '1' : '0') + '|' + (focused ? '1' : '0') + '|' + (isLeaving ? '1' : '0');
+    const now = Date.now();
+    if (!isLeaving && key === lastPresenceKey && now - lastPresenceSentAt < PRESENCE_HEARTBEAT_MS - 1000) {
+      return;
+    }
+    lastPresenceKey = key;
+    lastPresenceSentAt = now;
+
+    const url = buildIngressUrl('api/presence');
+    const body = JSON.stringify(payload);
+    if (isLeaving || !focused) {
+      if (typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function' && typeof Blob === 'function') {
+        try {
+          if (navigator.sendBeacon(url, new Blob([body], { type: 'application/json' }))) {
+            return;
+          }
+        } catch (_) {}
+      }
+    }
+    if (typeof fetch === 'function') {
+      try {
+        fetch(url, {
+          method: 'POST',
+          credentials: 'same-origin',
+          cache: 'no-store',
+          keepalive: isLeaving || !focused,
+          headers: { 'Content-Type': 'application/json' },
+          body,
+        }).catch(() => {});
+      } catch (_) {}
+    }
+  }
+
+  function startPresenceReporter() {
+    reportPresence(false);
+    document.addEventListener('visibilitychange', () => {
+      reportPresence(document.visibilityState === 'hidden');
+    });
+    window.addEventListener('focus', () => reportPresence(false));
+    window.addEventListener('blur', () => setTimeout(() => reportPresence(false), 50));
+    try {
+      if (window.top && window.top !== window) {
+        window.top.addEventListener('focus', () => reportPresence(false));
+        window.top.addEventListener('blur', () => setTimeout(() => reportPresence(false), 50));
+      }
+    } catch (_) {}
+    window.addEventListener('pagehide', () => reportPresence(true));
+    window.addEventListener('beforeunload', () => reportPresence(true));
+    setInterval(() => {
+      if (isTerminalFocused()) {
+        reportPresence(false);
+      }
+    }, PRESENCE_HEARTBEAT_MS);
+  }
+
   startSessionManager();
+  startPresenceReporter();
   pollForTerm();
   syncSidebarIcon();
   setInterval(pollForTerm, 1000);

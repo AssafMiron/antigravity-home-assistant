@@ -30,7 +30,7 @@ jobs:
           pip install pyyaml
 
       - name: Validate Python syntax
-        run: python3 -m py_compile antigravity-terminal/harness/scripts/*.py antigravity-terminal/harness/hooks/*.py .github/scripts/probe_agy_upstream.py
+        run: python3 -m py_compile antigravity-terminal/harness/scripts/*.py antigravity-terminal/harness/hooks/*.py .github/scripts/probe_agy_upstream.py antigravity-terminal/rootfs/usr/local/bin/agy-approval-notifier
 
       - name: Validate JavaScript syntax
         run: |

@@ -538,6 +538,19 @@ class TestAgyTtydHelper(unittest.TestCase):
         self.assertIn("sendTermInput(voiceState.getTerm(), clean + ' ');", self.js_source)
         self.assertNotIn("sendTermInput(voiceState.getTerm(), clean + '\\r')", self.js_source)
 
+    def test_presence_reporter_primitives(self):
+        for token in (
+            "PRESENCE_HEARTBEAT_MS",
+            "isTerminalFocused",
+            "reportPresence",
+            "startPresenceReporter",
+            "api/presence",
+            "sendBeacon",
+            "visibilitychange",
+            "pagehide",
+        ):
+            self.assertIn(token, self.js_source, f"Missing presence reporter token: {token}")
+
 
 if __name__ == "__main__":
     unittest.main()

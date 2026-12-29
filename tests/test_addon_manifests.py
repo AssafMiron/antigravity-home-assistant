@@ -141,12 +141,16 @@ class TestAddonManifests(unittest.TestCase):
             f"CHANGELOG.md must include a '## {version}' section for the current version",
         )
         self.assertIn("ESJavadex/claude-homeassistant-plugins", changelog)
+        self.assertIn("BarYamin/antigravity-mobile-addon", changelog)
 
     def test_dockerfile_requirements(self):
         dockerfile = (ADDON_DIR / "Dockerfile").read_text(encoding="utf-8")
         self.assertIn("FROM ghcr.io/home-assistant/${BUILD_ARCH}-base-debian:bookworm", dockerfile)
         self.assertIn("org.opencontainers.image.title=", dockerfile)
         self.assertIn("org.opencontainers.image.source=", dockerfile)
+        self.assertIn("YQ_VERSION=", dockerfile)
+        self.assertIn("yamllint==", dockerfile)
+        self.assertIn("requests==", dockerfile)
         self.assertNotIn("BROWSER=", dockerfile)
         self.assertNotIn("xdg-open", dockerfile)
         self.assertIn("/usr/local/bin/agy-login-url", dockerfile)
@@ -157,12 +161,27 @@ class TestAddonManifests(unittest.TestCase):
         self.assertIn("/usr/local/bin/prepare-ttyd-ui", dockerfile)
         self.assertIn("/usr/local/bin/register-ha-sidebar-icon", dockerfile)
         self.assertIn("/usr/local/bin/agy-entrypoint", dockerfile)
+        self.assertIn("/usr/local/bin/agy-approval-notifier", dockerfile)
         self.assertIn("/usr/local/bin/agy-select-model", dockerfile)
         self.assertIn("/usr/local/bin/ha-api", dockerfile)
         self.assertIn("/opt/ha-agy-harness/hooks/*.py", dockerfile)
         self.assertIn("/opt/ha-agy-harness/scripts/*.py", dockerfile)
         self.assertIn("bsdextrautils", dockerfile)
         self.assertIn("WORKDIR /homeassistant", dockerfile)
+
+    def test_init_script_hardening_and_sandbox_setting(self):
+        init_script = (
+            ADDON_DIR / "rootfs/etc/cont-init.d/00-setup-antigravity.sh"
+        ).read_text(encoding="utf-8")
+        self.assertIn("enableTerminalSandbox", init_script)
+        self.assertIn("chmod 700 /data/backups", init_script)
+        self.assertIn("chmod 600 /etc/profile.d/antigravity-ha.sh.tmp", init_script)
+        self.assertIn("printf 'export SUPERVISOR_TOKEN=%q\\n'", init_script)
+        self.assertIn("/usr/local/bin/agy-approval-notifier", init_script)
+        self.assertIn("stack_with_default", init_script)
+        notifier_bin = ADDON_DIR / "rootfs/usr/local/bin/agy-approval-notifier"
+        self.assertTrue(notifier_bin.is_file())
+        self.assertTrue(os.access(notifier_bin, os.X_OK))
 
     def test_hooks_json_and_scripts_exist(self):
         hooks_json_path = ADDON_DIR / "harness" / "hooks.json"

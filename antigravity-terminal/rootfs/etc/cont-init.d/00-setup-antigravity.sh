@@ -131,12 +131,16 @@ fi
 
 # Disable nested `sbox` terminal sandbox inside the HA Docker container
 # (HA OS AppArmor/seccomp blocks nested user namespaces and causes socket resets)
+# and wire optional away-only approval push notifications via `statusLine`.
 python3 - <<'PY' || true
 import json
 import os
 from pathlib import Path
 
 cfg_path = Path("/data/.gemini/antigravity-cli/settings.json")
+opts_path = Path("/data/options.json")
+notifier_cmd = "/usr/local/bin/agy-approval-notifier"
+
 data = {}
 if cfg_path.exists():
     try:
@@ -145,8 +149,40 @@ if cfg_path.exists():
             data = loaded
     except Exception:
         data = {}
+
+changed = False
 if data.get("enableTerminalSandbox") is not False:
     data["enableTerminalSandbox"] = False
+    changed = True
+
+notify_services = []
+if opts_path.exists():
+    try:
+        opts = json.loads(opts_path.read_text(encoding="utf-8"))
+        if isinstance(opts, dict) and isinstance(opts.get("notify_services"), list):
+            notify_services = [s for s in opts["notify_services"] if isinstance(s, str) and s.strip()]
+    except Exception:
+        notify_services = []
+
+current_sl = data.get("statusLine")
+if notify_services:
+    desired_sl = {
+        "type": "command",
+        "command": notifier_cmd,
+        "enabled": True,
+        "padding": 0,
+        "stack_with_default": True,
+    }
+    if not isinstance(current_sl, dict) or current_sl.get("command") == notifier_cmd:
+        if current_sl != desired_sl:
+            data["statusLine"] = desired_sl
+            changed = True
+else:
+    if isinstance(current_sl, dict) and current_sl.get("command") == notifier_cmd:
+        data.pop("statusLine", None)
+        changed = True
+
+if changed:
     cfg_path.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = cfg_path.with_suffix(".json.tmp")
     fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)

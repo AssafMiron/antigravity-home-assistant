@@ -561,6 +561,58 @@ class TestSessionProxy(unittest.TestCase):
                 if proc.stderr:
                     proc.stderr.close()
 
+    def test_presence_api_tracks_focused_clients(self):
+        proc = None
+        try:
+            proc, proxy_port = self._start_proxy(
+                {
+                    "AGY_TTYD_HOST": "127.0.0.1",
+                    "AGY_TTYD_PORT": str(get_free_port()),
+                    "AGY_USE_TMUX": "true",
+                }
+            )
+            status, data = http_json(proxy_port, "GET", "/api/presence")
+            self.assertEqual(status, 200)
+            self.assertFalse(data["anyFocused"])
+            self.assertEqual(data["focusedSessions"], [])
+            self.assertEqual(data["activeClients"], 0)
+
+            status, _ = http_json(proxy_port, "POST", "/api/presence", {"clientId": "bad id!", "focused": True})
+            self.assertEqual(status, 400)
+
+            status, data = http_json(
+                proxy_port,
+                "POST",
+                "/api/presence",
+                {"clientId": "tab-1", "session": "antigravity", "visible": True, "focused": True},
+            )
+            self.assertEqual(status, 200)
+            self.assertTrue(data["anyFocused"])
+            self.assertEqual(data["focusedSessions"], ["antigravity"])
+            self.assertEqual(data["activeClients"], 1)
+
+            status, data = http_json(
+                proxy_port,
+                "POST",
+                "/api/presence",
+                {"clientId": "tab-1", "session": "antigravity", "visible": False, "focused": False, "leaving": True},
+            )
+            self.assertEqual(status, 200)
+            self.assertFalse(data["anyFocused"])
+            self.assertEqual(data["focusedSessions"], [])
+            self.assertEqual(data["activeClients"], 0)
+        finally:
+            if proc is not None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                if proc.stdout:
+                    proc.stdout.close()
+                if proc.stderr:
+                    proc.stderr.close()
+
 
 if __name__ == "__main__":
     unittest.main()

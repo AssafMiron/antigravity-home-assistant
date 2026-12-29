@@ -29,6 +29,39 @@ const DEFAULT_SESSION_NAME = 'antigravity';
 const SESSION_NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$/;
 const MAX_BODY_BYTES = 8192;
 const TMUX_TIMEOUT_MS = 5000;
+const PRESENCE_TTL_MS = clampInt(process.env.AGY_PRESENCE_TTL_MS, 1000, 300000) || 35000;
+const CLIENT_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
+const MAX_PRESENCE_CLIENTS = 100;
+const presenceClients = new Map();
+
+function prunePresence(now) {
+  const ts = typeof now === 'number' ? now : Date.now();
+  for (const [id, entry] of presenceClients.entries()) {
+    if (!entry || ts - entry.updatedAt > PRESENCE_TTL_MS) {
+      presenceClients.delete(id);
+    }
+  }
+}
+
+function getPresenceSummary(now) {
+  prunePresence(now);
+  const focusedSet = new Set();
+  let activeClients = 0;
+  for (const entry of presenceClients.values()) {
+    if (entry && entry.focused && entry.visible) {
+      activeClients += 1;
+      if (entry.session) {
+        focusedSet.add(entry.session);
+      }
+    }
+  }
+  return {
+    anyFocused: activeClients > 0,
+    focusedSessions: Array.from(focusedSet).sort(),
+    activeClients,
+  };
+}
+
 const INGRESS_ALLOWED_PEERS = new Set([
   '172.30.32.2',
   '::ffff:172.30.32.2',
@@ -242,6 +275,57 @@ async function handleApiRequest(req, res, pathname) {
 
   if (pathname === '/api/health' && method === 'GET') {
     sendJson(res, 200, { ok: true, tmuxEnabled: USE_TMUX });
+    return;
+  }
+
+  if (pathname === '/api/presence') {
+    if (method === 'GET') {
+      sendJson(res, 200, getPresenceSummary(Date.now()));
+      return;
+    }
+    if (method === 'POST') {
+      let body;
+      try {
+        body = await readJsonBody(req);
+      } catch (err) {
+        sendJson(res, err.statusCode || 400, { error: err.message });
+        return;
+      }
+      const clientId = typeof body.clientId === 'string' ? body.clientId.trim() : '';
+      if (!CLIENT_ID_RE.test(clientId)) {
+        sendJson(res, 400, { error: 'Invalid clientId.' });
+        return;
+      }
+      const now = Date.now();
+      prunePresence(now);
+      if (body.leaving === true || !body.focused || body.visible === false) {
+        presenceClients.delete(clientId);
+      } else {
+        if (!presenceClients.has(clientId) && presenceClients.size >= MAX_PRESENCE_CLIENTS) {
+          let oldestKey = null;
+          let oldestTs = Infinity;
+          for (const [k, v] of presenceClients.entries()) {
+            if (!v || v.updatedAt < oldestTs) {
+              oldestTs = v ? v.updatedAt : 0;
+              oldestKey = k;
+            }
+          }
+          if (oldestKey !== null) {
+            presenceClients.delete(oldestKey);
+          }
+        }
+        const sessionName = isValidSessionName(body.session) ? body.session : DEFAULT_SESSION_NAME;
+        presenceClients.set(clientId, {
+          session: sessionName,
+          focused: true,
+          visible: true,
+          updatedAt: now,
+        });
+      }
+      sendJson(res, 200, Object.assign({ ok: true }, getPresenceSummary(now)));
+      return;
+    }
+    sendJson(res, 405, { error: 'Method not allowed' });
     return;
   }
 
@@ -492,7 +576,12 @@ function createServer() {
       return;
     }
 
-    if (pathname === '/api/health' || pathname === '/api/sessions' || pathname.startsWith('/api/sessions/')) {
+    if (
+      pathname === '/api/health' ||
+      pathname === '/api/presence' ||
+      pathname === '/api/sessions' ||
+      pathname.startsWith('/api/sessions/')
+    ) {
       handleApiRequest(req, res, pathname);
       return;
     }
@@ -591,6 +680,7 @@ module.exports = {
   createServer,
   isValidSessionName,
   isAllowedPeerAddress,
+  getPresenceSummary,
   generateNextSessionName,
   pickDefaultSession,
 };
